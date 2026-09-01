@@ -1,455 +1,929 @@
-import requests
-import pandas as pd
-import time
-import os
-from datetime import datetime, timedelta
-from tqdm import tqdm
-import math
-
-ITAD_API_KEY = "93669385c47901baecd5d4349707c6f7f34e7d5f"  # Menggunakan API key yang sudah ada di cell pertama
-BASE_URL = "https://api.isthereanydeal.com"
-COUNTRY = "ID"
-DELAY = 1.0
-
-OUTPUT_DIR = "dataset_steam"
-os.makedirs(OUTPUT_DIR, exist_ok=True)
-
-
-MAX_GAMES_TO_SCRAPE = 1000
-
-
-def get_popular_steam_games(num_games_to_fetch=MAX_GAMES_TO_SCRAPE):
-    game_list = {}
-
-    url_template = "https://store.steampowered.com/search/results/?query&start={}&count={}&dynamic_data=&sort_by=_ASC&snr=1_7_7_230_7&filter=popular&category1=998&json=1"
-
-    games_per_page = 100 # Maksimal hasil per halaman dari Steam API
-    num_pages = math.ceil(num_games_to_fetch / games_per_page)
-
-    print(f"Mengambil hingga {num_games_to_fetch} game Steam populer dari {num_pages} halaman...")
-
-    fetched_count = 0
-    # Menggunakan tqdm untuk menampilkan progress bar saat fetching halaman
-    for page in tqdm(range(num_pages), desc="Fetching Steam Games"):
-        start = page * games_per_page
-        url = url_template.format(start, games_per_page)
-
-        try:
-            # Menambahkan header User-Agent untuk menghindari masalah blocking
-            r = requests.get(url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'}, timeout=15)
-            r.raise_for_status() # Akan memunculkan HTTPError untuk status kode 4xx/5xx
-
-            # Attempt to parse JSON. If it fails, it means the response wasn't valid JSON.
-            try:
-                data = r.json()
-            except requests.exceptions.JSONDecodeError:
-                print(f"  [WARN] Gagal mengurai JSON dari halaman {page + 1}. Respons: {r.text[:200]}...")
-                time.sleep(DELAY * 2)
-                continue
-
-            results = data.get("items", [])
-            if not results:
-                # If 'items' is empty, it could mean no more games or an issue.
-                # Check if 'total_count' is 0 or less than expected 'start' to differentiate.
-                total_count = data.get('total_count', 0)
-                if total_count > 0 and start < total_count:
-                    print(f"  [WARN] Halaman {page + 1} mengembalikan respons JSON tanpa 'items' meskipun 'total_count' adalah {total_count}. Data: {data}")
-                    time.sleep(DELAY * 2)
-                    continue
-                else:
-                    print(f"  [INFO] Tidak ada lagi game ditemukan setelah halaman {page + 1} atau 'items' kosong. Total count: {total_count}")
-                    break # No more games to fetch
-
-            for i, item in enumerate(results):
-
-
-                app_id = item.get("appid")
-                name = item.get("name")
-                logo_url = item.get("logo")
-
-                # If appid is not directly available, try to extract it from the logo URL
-                if not app_id and logo_url and "/apps/" in logo_url:
-                    try:
-                        # Extract appid from URL like '.../apps/730/...' -> '730'
-                        app_id_str = logo_url.split('/apps/')[1].split('/')[0]
-                        app_id = int(app_id_str)
-                    except (IndexError, ValueError):
-                        app_id = None # Extraction failed
-
-                if app_id and name and app_id not in game_list:
-                    game_list[app_id] = name
-                    fetched_count += 1
-
-                if fetched_count >= num_games_to_fetch:
-                    break # Mencapai jumlah game yang diinginkan
-
-            print(f"  Berhasil mengambil {len(results)} game dari halaman {page + 1}. Total game unik saat ini: {len(game_list)}")
-
-        except requests.exceptions.RequestException as e:
-            print(f"  [ERROR] Kesalahan jaringan atau HTTP saat mengambil halaman {page + 1}: {e}")
-            time.sleep(DELAY * 3) # Delay lebih lama lagi saat kesalahan jaringan
-        except Exception as e:
-            print(f"  [ERROR] Kesalahan tak terduga saat mengambil halaman {page + 1}: {e}")
-            time.sleep(DELAY * 3)
-
-        if fetched_count >= num_games_to_fetch:
-            break
-
-        time.sleep(DELAY) # Menghormati delay antar permintaan
-
-    return game_list
-
-GAME_LIST = get_popular_steam_games(MAX_GAMES_TO_SCRAPE)
-
-print(f"Berhasil mengumpulkan daftar {len(GAME_LIST)} game unik untuk di-scrape.")
-
-
-two_year_ago = (datetime.utcnow() - timedelta(days=730)).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def lookup(app_id):
-    url = f"{BASE_URL}/games/lookup/v1"
-    try:
-        r = requests.get(url, params={"key": ITAD_API_KEY, "appid": app_id}, timeout=10)
-        r.raise_for_status()
-        data = r.json()
-        if data.get("found"):
-            return data["game"]["id"]
-    except Exception as e:
-        print(f"  [ERROR] lookup appid {app_id}: {e}")
-    return None
-
-
-def get_history(uuid, app_id, name):
-    url = f"{BASE_URL}/games/history/v2"
-
-    params = {
-        "key": ITAD_API_KEY,
-        "id": uuid,
-        "country": COUNTRY,
-        "since": two_year_ago
-    }
-
-    try:
-        r = requests.get(url, params=params, timeout=15)
-        r.raise_for_status()
-        data = r.json()
-        rows = []
-
-        for d in data:
-            deal = d.get("deal", {})
-            shop = d.get("shop", {})
-
-            price = deal.get("price", {}).get("amount")
-            regular = deal.get("regular", {}).get("amount")
-
-            rows.append({
-                "app_id": app_id,
-                "game_name": name,
-                "date": d.get("timestamp", "")[:10],
-                "price_idr": price, # Changed from price_usd
-                "regular_idr": regular, # Changed from regular_usd
-                "discount_pct": deal.get("cut", 0),
-                "shop": shop.get("name", "")
-            })
-
-        return rows
-    except Exception as e:
-        print(f"  [ERROR] history '{name}': {e}")
-        return []
-
-
-def steam_info(app_id):
-    url = "https://store.steampowered.com/api/appdetails"
-
-    try:
-        r = requests.get(url, params={"appids": app_id, "cc": "id"}, timeout=10)
-        data = r.json().get(str(app_id), {})
-
-        if not data.get("success"):
-            return {}
-
-        d = data["data"]
-
-        return {
-            "app_id": app_id,
-            "name": d.get("name"),
-            "release_date": d.get("release_date", {}).get("date"),
-            "genres": ", ".join([g["description"] for g in d.get("genres", [])])
-        }
-    except Exception as e:
-        print(f"  [ERROR] Steam info {app_id}: {e}")
-        return {}
-
-all_history = []
-meta_data = []
-
-print(" START SCRAPING DATASET...")
-
-for app_id, name in tqdm(GAME_LIST.items(), desc="Processing Games"):
-
-    uuid = lookup(app_id)
-
-    if not uuid:
-        print(f"SKIP {name}")
-        continue
-
-    # history price
-    hist = get_history(uuid, app_id, name)
-    all_history.extend(hist)
-
-    # metadata steam
-    meta = steam_info(app_id)
-    meta_data.append(meta)
-
-    time.sleep(DELAY)
-
-
-df_history = pd.DataFrame(all_history)
-df_history["date"] = pd.to_datetime(df_history["date"])
-
-df_history = df_history.sort_values(["app_id", "date"])
-
-df_history.to_csv(f"{OUTPUT_DIR}/price_history_1year.csv", index=False)
-
-
-df_meta = pd.DataFrame(meta_data)
-df_meta.to_csv(f"{OUTPUT_DIR}/game_metadata.csv", index=False)
-
-
-df_history["month"] = df_history["date"].dt.month
-df_history["year"] = df_history["date"].dt.year
-
-df_history["rolling_mean_30"] = df_history.groupby("app_id")["price_idr"].transform(
-    lambda x: x.rolling(30, min_periods=1).mean()
-)
-
-df_history["rolling_min_30"] = df_history.groupby("app_id")["price_idr"].transform(
-    lambda x: x.rolling(30, min_periods=1).min()
-)
-
-df_history["is_low_price"] = (
-    df_history["price_idr"] <= df_history.groupby("app_id")["price_idr"].transform("min") * 1.1
-).astype(int)
-
-df_history.to_csv(f"{OUTPUT_DIR}/ml_ready_dataset.csv", index=False)
-
-
-print("\nDONE!")
-print(" price_history_1year.csv")
-print(" game_metadata.csv")
-print("ml_ready_dataset.csv")
-
-"""### Log Eksperimen Pengumpulan Data
-
-**Parameter Pengumpulan Data:**
--   **Maksimal Game yang Diambil:** `MAX_GAMES_TO_SCRAPE` = `1000`
--   **Kunci API ITAD Digunakan:** Ya (tersedia)
--   **Negara (ITAD API):** `COUNTRY` = `ID` (Indonesia)
--   **Penundaan Antar Permintaan API:** `DELAY` = `1.0` detik
--   **Data Historis yang Diambil:** 2 tahun ke belakang
-
-**Ringkasan Hasil Pengumpulan Data:**
--   Berhasil mengumpulkan `len(GAME_LIST)` game unik dari Steam.
--   Dataset `price_history_1year.csv`, `game_metadata.csv`, dan `ml_ready_dataset.csv` telah dibuat/diperbarui di direktori `dataset_steam`.
-
-### Perbarui Dataset Harga Game Harian
-
-Sel ini berfungsi untuk memperbarui dataset `ml_ready_dataset.csv` dengan harga terbaru setiap hari. Proses ini meliputi:
-1. Memuat `ml_ready_dataset.csv` dan `game_metadata.csv` yang sudah ada.
-2. Mengambil harga saat ini untuk semua game yang ada di `game_metadata.csv` dari API IsThereAnyDeal.
-3. Menggabungkan data harga baru ke `ml_ready_dataset.csv`, memastikan tidak ada duplikasi data untuk tanggal yang sama.
-4. Menghitung ulang fitur-fitur `month`, `year`, `rolling_mean_30`, `rolling_min_30`, dan `is_low_price` untuk menjaga konsistensi data.
-5. Menyimpan kembali dataset yang telah diperbarui ke `ml_ready_dataset.csv`.
+"""
+Steam Game Price Predictor — Enterprise-Grade Mass Scraper & Feature Pipeline
+scrappingdata.py — Mass Scraping of Steam Catalog & Rich Historical Pricing Engine
+
+Fitur & Peningkatan:
+    1. Multi-Source Discovery: Menjaring ribuan game Steam populer & berbayar via SteamSpy API + Steam Store multi-kategori/genre search.
+    2. Concurrent Multi-Threaded Engine: ThreadPoolExecutor dengan auto-retry & rate limiter adaptif.
+    3. Checkpoint & Resume: Menyimpan progress ke JSON dan buffer CSV secara berkala sehingga proses resumable dan aman dari interupsi.
+    4. Ekstraksi Metadata Lengkap: Release date, Metacritic score, User Recommendations, Genres, Publishers, Developers, Is Free.
+    5. Domain Feature Engineering Akurat:
+       - Valve Steam 30-Day Discount Cooldown (days_since_last_discount, is_cooldown_active)
+       - Steam Major Sales Event Seasonality (Summer, Winter, Autumn, Spring, Halloween)
+       - Rekor & Profil Diskon Historis per Game (hist_max_discount, hist_median_discount, hist_min_discount, discount_frequency)
+       - Usia & Kategori Game (game_age_years, genre indicators, log_recommendations)
+       - Time-Series Rolling Statistics & Lag Features (rolling_mean_30, rolling_min_30, lag_price_7, lag_discount_7)
+    6. Sinkronisasi Otomatis: Menyimpan ke dataset_steam/ dan proyek_mining/ agar langsung siap ditrain oleh 01_train.py.
+
+Cara Pakai:
+    python scrappingdata.py                        # scrape default 1000 game
+    python scrappingdata.py --max-games 3000       # scrape 3000 game
+    python scrappingdata.py --resume               # lanjutkan dari checkpoint terakhir
+    python scrappingdata.py --workers 10           # gunakan 10 worker threads
+    python scrappingdata.py --update-only          # update harga hari ini
+    python scrappingdata.py --no-mlflow            # skip MLflow tracking
 """
 
-import requests
-import pandas as pd
-import time
+import argparse
+import json
+import math
 import os
-from datetime import datetime, timedelta
+import shutil
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta, timezone
+from threading import Lock
+from typing import Dict, List, Optional, Tuple
 
-# --- Konfigurasi (menggunakan kembali dari sel sebelumnya) ---
-# Pastikan OUTPUT_DIR, ITAD_API_KEY, BASE_URL, COUNTRY, DELAY sudah terdefinisi dari sel sebelumnya.
-# Jika tidak, definisikan di sini:
-ITAD_API_KEY = "93669385c47901baecd5d4349707c6f7f34e7d5f"
-BASE_URL = "https://api.isthereanydeal.com"
-COUNTRY = "ID"
-DELAY = 1.0
-OUTPUT_DIR = "dataset_steam"
+# Set encoding terminal agar aman di Windows
+try:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
 
-ML_READY_FILE = os.path.join(OUTPUT_DIR, "ml_ready_dataset.csv")
-META_FILE = os.path.join(OUTPUT_DIR, "game_metadata.csv")
+import mlflow
+import numpy as np
+import pandas as pd
+import requests
+from tqdm import tqdm
 
-# Pastikan direktori output ada
+# ══════════════════════════════════════════════════════════════════════════════
+# KONFIGURASI UMUM
+# ══════════════════════════════════════════════════════════════════════════════
+ITAD_API_KEY = os.getenv("ITAD_API_KEY", "93669385c47901baecd5d4349707c6f7f34e7d5f")
+BASE_URL     = "https://api.isthereanydeal.com"
+COUNTRY      = "ID"
+DEFAULT_DELAY = 0.4
+DEFAULT_WORKERS = 8
+DEFAULT_MAX_GAMES = 1000
+DEFAULT_SINCE_DAYS = 1800  # ~5 tahun histori
+
+OUTPUT_DIR     = "dataset_steam"
+HISTORY_CSV    = os.path.join(OUTPUT_DIR, "price_history.csv")
+META_CSV       = os.path.join(OUTPUT_DIR, "game_metadata.csv")
+ML_READY_CSV   = os.path.join(OUTPUT_DIR, "ml_ready_dataset.csv")
+CHECKPOINT_FILE= os.path.join(OUTPUT_DIR, "scraping_checkpoint.json")
+
+# Target copy untuk integrasi sub-folder
+SYNC_TARGETS = [
+    os.path.join("proyek_mining", "ml_ready_dataset.csv"),
+    os.path.join("proyek_mining", "ml_ready_steam_clean.csv"),
+    os.path.join("proyek_mining", "GAME_PREDICTION", "ml_ready_steam_clean.csv"),
+]
+
+# DagsHub MLflow Config
+DAGSHUB_USERNAME    = os.getenv("MLFLOW_TRACKING_USERNAME", "DESZET")
+DAGSHUB_REPO        = os.getenv("DAGSHUB_REPO",             "proyek_mining")
+DAGSHUB_TOKEN       = os.getenv("MLFLOW_TRACKING_PASSWORD",  "61675db7df207b7cc5d8cccf51defe0bf918f9df")
+MLFLOW_TRACKING_URI = os.getenv(
+    "MLFLOW_TRACKING_URI",
+    f"https://dagshub.com/{DAGSHUB_USERNAME}/{DAGSHUB_REPO}.mlflow"
+)
+EXPERIMENT_NAME = "steam-data-scraping"
+
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-print("Memulai proses pembaruan data harian...")
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/124.0.0.0 Safari/537.36"
+)
+HEADERS = {"User-Agent": USER_AGENT}
 
-# --- Memuat dataset yang sudah ada ---
-try:
-    df_ml_ready = pd.read_csv(ML_READY_FILE)
-    df_meta = pd.read_csv(META_FILE)
-    print(f"  Loaded {len(df_ml_ready)} baris dari {ML_READY_FILE}")
-    print(f"  Loaded {len(df_meta)} baris dari {META_FILE}")
-except FileNotFoundError:
-    print(f"Error: {ML_READY_FILE} atau {META_FILE} tidak ditemukan. Harap jalankan skrip scraping awal terlebih dahulu.")
-    exit()
 
-# Memastikan kolom 'date' bertipe datetime dan 'app_id' bertipe integer
-df_ml_ready['date'] = pd.to_datetime(df_ml_ready['date'])
-# FIX: Handle potential NaN or non-numeric values in 'app_id' before converting to int
-df_meta['app_id'] = pd.to_numeric(df_meta['app_id'], errors='coerce') # Convert to numeric, forcing errors to NaN
-df_meta = df_meta.dropna(subset=['app_id']) # Drop rows where app_id is NaN
-df_meta['app_id'] = df_meta['app_id'].astype(int)
+# ══════════════════════════════════════════════════════════════════════════════
+# 1. STEAM SALE CALENDAR WEIGHTS
+# ══════════════════════════════════════════════════════════════════════════════
+def get_major_sale_weight(month: int) -> Tuple[int, float]:
+    """
+    Mengembalikan (is_major_sale, sale_weight) sesuai kalender resmi Valve Steam:
+      - Summer Sale: Juni (6) & Juli (7) -> weight 2.0
+      - Winter / Holiday Sale: Desember (12) & Januari (1) -> weight 2.0
+      - Autumn / Black Friday Sale: November (11) -> weight 1.5
+      - Spring Sale: Maret (3) -> weight 1.2
+      - Halloween / Scream Fest: Oktober (10) -> weight 1.0
+      - Bulan Reguler: weight 0.2
+    """
+    if month in [6, 7, 12, 1]:
+        return 1, 2.0
+    elif month == 11:
+        return 1, 1.5
+    elif month == 3:
+        return 1, 1.2
+    elif month == 10:
+        return 1, 1.0
+    else:
+        return 0, 0.2
 
-# --- Fungsi pembantu: lookup (disalin dari sel N8YIpqqRWEXh untuk self-containment) ---
-def lookup(app_id):
-    url = f"{BASE_URL}/games/lookup/v1"
-    try:
-        r = requests.get(url, params={"key": ITAD_API_KEY, "appid": app_id}, timeout=10)
-        r.raise_for_status()
-        data = r.json()
-        if data.get("found"):
-            return data["game"]["id"]
-    except Exception as e:
-        # print(f"  [ERROR] lookup appid {app_id}: {e}") # Komentar untuk output yang lebih bersih
-        pass
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 2. DISCOVERY ENGINE: MULTI-SOURCE STEAM CATALOG COLLECTOR
+# ══════════════════════════════════════════════════════════════════════════════
+def fetch_steamspy_games(max_pages: int = 15) -> Dict[int, str]:
+    """
+    Mengambil ribuan game terpopuler dan terlaris dari SteamSpy API.
+    Setiap halaman mengembalikan 1.000 game teratas berdasarkan jumlah pemain / pemilik.
+    """
+    games = {}
+    print(f"  [Discovery] Mengambil katalog dari SteamSpy (hingga {max_pages} halaman)...")
+    for page in range(max_pages):
+        url = f"https://steamspy.com/api.php?request=all&page={page}"
+        try:
+            r = requests.get(url, headers=HEADERS, timeout=15)
+            if r.status_code == 200:
+                data = r.json()
+                if not data or not isinstance(data, dict):
+                    break
+                for aid_str, g in data.items():
+                    try:
+                        aid = int(aid_str)
+                        name = g.get("name", "").strip()
+                        if aid and name and aid not in games:
+                            games[aid] = name
+                    except (ValueError, TypeError):
+                        continue
+            else:
+                break
+        except Exception as e:
+            print(f"  [WARN] SteamSpy page {page}: {e}")
+            break
+        time.sleep(0.3)
+    print(f"  [OK] SteamSpy: {len(games)} game ditemukan.")
+    return games
+
+
+def fetch_steam_store_search(num_games: int = 1500) -> Dict[int, str]:
+    """
+    Mengambil game dari Steam Store Search API dengan berbagai filter
+    (Popular, Top Sellers, Top Rated, dan per-Genre), menyaring category1=998 (Hanya Game, tanpa DLC).
+    """
+    games = {}
+    games_per_page = 100
+    queries = [
+        # Filter popular
+        ("https://store.steampowered.com/search/results/?query&start={}&count=100&dynamic_data=&sort_by=_ASC&snr=1_7_7_230_7&filter=popular&category1=998&json=1", 10),
+        # Filter topsellers
+        ("https://store.steampowered.com/search/results/?query&start={}&count=100&dynamic_data=&sort_by=_ASC&snr=1_7_7_230_7&filter=topsellers&category1=998&json=1", 10),
+        # Sort by user reviews
+        ("https://store.steampowered.com/search/results/?query&start={}&count=100&dynamic_data=&sort_by=Reviews_DESC&snr=1_7_7_230_7&category1=998&json=1", 10),
+        # Major Genres: Action, RPG, Strategy, Indie, Adventure, Simulation
+        ("https://store.steampowered.com/search/results/?query&start={}&count=100&tags=19&category1=998&json=1", 5),   # Action
+        ("https://store.steampowered.com/search/results/?query&start={}&count=100&tags=122&category1=998&json=1", 5),  # RPG
+        ("https://store.steampowered.com/search/results/?query&start={}&count=100&tags=9&category1=998&json=1", 5),    # Strategy
+        ("https://store.steampowered.com/search/results/?query&start={}&count=100&tags=492&category1=998&json=1", 5),  # Indie
+        ("https://store.steampowered.com/search/results/?query&start={}&count=100&tags=21&category1=998&json=1", 5),   # Adventure
+        ("https://store.steampowered.com/search/results/?query&start={}&count=100&tags=599&category1=998&json=1", 5),  # Simulation
+    ]
+
+    print("  [Discovery] Mengambil katalog dari Steam Store API (multi-kategori & genre)...")
+    for url_tmpl, max_p in queries:
+        for page in range(max_p):
+            start = page * games_per_page
+            url = url_tmpl.format(start)
+            try:
+                r = requests.get(url, headers=HEADERS, timeout=15)
+                if r.status_code == 200:
+                    data = r.json()
+                    items = data.get("items", [])
+                    if not items:
+                        break
+                    for item in items:
+                        app_id = item.get("id")
+                        name = item.get("name", "").strip()
+                        if not app_id:
+                            logo_url = item.get("logo", "")
+                            try:
+                                app_id = int(logo_url.split("/apps/")[1].split("/")[0])
+                            except Exception:
+                                app_id = None
+                        if app_id and name and int(app_id) not in games:
+                            games[int(app_id)] = name
+                else:
+                    break
+            except Exception:
+                pass
+            time.sleep(0.25)
+
+    print(f"  [OK] Steam Store Search: {len(games)} game ditemukan.")
+    return games
+
+
+def get_all_steam_catalog(target_count: int = DEFAULT_MAX_GAMES) -> Dict[int, str]:
+    """
+    Menggabungkan seluruh sumber penemuan game Steam (SteamSpy + Steam Store API).
+    Prioritas urutan: Game terpopuler & paling banyak dimainkan terlebih dahulu.
+    """
+    print(f"\n[1/4] Mengumpulkan katalog game Steam (Target: {target_count if target_count > 0 else 'SEMUA'} game)...")
+    
+    # 1. Ambil dari SteamSpy
+    num_spy_pages = max(5, math.ceil(target_count / 1000) + 3) if target_count > 0 else 30
+    spy_games = fetch_steamspy_games(max_pages=num_spy_pages)
+    
+    # 2. Ambil dari Steam Store
+    store_games = fetch_steam_store_search(num_games=target_count)
+    
+    # 3. Gabungkan dan deduplikasi (urutan SteamSpy lalu Steam Store)
+    combined: Dict[int, str] = {}
+    for aid, name in spy_games.items():
+        combined[aid] = name
+        if target_count > 0 and len(combined) >= target_count:
+            break
+
+    if target_count == 0 or len(combined) < target_count:
+        for aid, name in store_games.items():
+            if aid not in combined:
+                combined[aid] = name
+            if target_count > 0 and len(combined) >= target_count:
+                break
+
+    print(f"  [OK] Total {len(combined)} game Steam unik berhasil dijaring.")
+    return combined
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 3. ITAD & STEAM STORE API CONCURRENT FETCHER
+# ══════════════════════════════════════════════════════════════════════════════
+def lookup_uuid(app_id: int, session: requests.Session, retries: int = 3) -> Optional[str]:
+    """Konversi Steam App ID ke ITAD Game UUID dengan auto-retry."""
+    for attempt in range(retries):
+        try:
+            r = session.get(
+                f"{BASE_URL}/games/lookup/v1",
+                params={"key": ITAD_API_KEY, "appid": app_id},
+                timeout=12
+            )
+            if r.status_code == 200:
+                data = r.json()
+                if data.get("found"):
+                    return data["game"]["id"]
+                return None
+            elif r.status_code == 429:
+                time.sleep(1.5 * (attempt + 1))
+            else:
+                time.sleep(0.3)
+        except Exception:
+            time.sleep(0.5 * (attempt + 1))
     return None
 
-# --- Fungsi pembantu baru/adaptasi untuk harga saat ini secara batch ---
-def get_current_prices_batch_updated(app_ids_to_fetch, app_id_to_name_map):
-    """
-    Mengambil harga saat ini untuk sejumlah app_id dari endpoint ITAD prices/v3.
-    """
-    itad_uuids_to_process = []
-    uuid_to_meta_map = {} # Peta UUID ke (app_id, game_name) untuk pemrosesan hasil
 
-    print(f"  Mencari UUID untuk {len(app_ids_to_fetch)} game...")
-    for app_id in app_ids_to_fetch:
-        uuid = lookup(app_id)
+def get_price_history(uuid: str, app_id: int, name: str,
+                      session: requests.Session, since_days: int = DEFAULT_SINCE_DAYS) -> List[Dict]:
+    """Ambil riwayat transaksi harga & diskon dari ITAD API."""
+    since = (datetime.now(timezone.utc) - timedelta(days=since_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for attempt in range(3):
+        try:
+            r = session.get(
+                f"{BASE_URL}/games/history/v2",
+                params={"key": ITAD_API_KEY, "id": uuid, "country": COUNTRY, "since": since},
+                timeout=15
+            )
+            if r.status_code == 200:
+                rows = []
+                for d in r.json():
+                    deal = d.get("deal", {})
+                    shop = d.get("shop", {})
+                    price_val = deal.get("price", {}).get("amount")
+                    reg_val   = deal.get("regular", {}).get("amount")
+                    if price_val is not None:
+                        rows.append({
+                            "app_id":       app_id,
+                            "game_name":    name,
+                            "date":         d.get("timestamp", "")[:10],
+                            "price_idr":    float(price_val),
+                            "regular_idr":  float(reg_val) if reg_val is not None else float(price_val),
+                            "discount_pct": float(deal.get("cut", 0)),
+                            "shop":         shop.get("name", "Steam"),
+                        })
+                return rows
+            elif r.status_code == 429:
+                time.sleep(1.5 * (attempt + 1))
+            else:
+                time.sleep(0.3)
+        except Exception:
+            time.sleep(0.5 * (attempt + 1))
+    return []
+
+
+def get_steam_metadata(app_id: int, session: requests.Session) -> Dict:
+    """Ambil metadata game lengkap (Release Date, Genres, Metacritic, Recommendations) dari Steam Store API."""
+    for attempt in range(3):
+        try:
+            r = session.get(
+                "https://store.steampowered.com/api/appdetails",
+                params={"appids": app_id, "cc": "id", "l": "indonesian"},
+                headers=HEADERS,
+                timeout=12
+            )
+            if r.status_code == 200:
+                data = r.json().get(str(app_id), {})
+                if not data.get("success"):
+                    return {}
+                d = data.get("data", {})
+
+                # Parse release date
+                raw_rel = d.get("release_date", {}).get("date", "")
+                parsed_rel = None
+                if raw_rel:
+                    try:
+                        parsed_rel = pd.to_datetime(raw_rel, errors="coerce")
+                        parsed_rel = str(parsed_rel.date()) if pd.notnull(parsed_rel) else None
+                    except Exception:
+                        parsed_rel = None
+
+                genres = [g["description"] for g in d.get("genres", []) if "description" in g]
+                publishers = d.get("publishers", [])
+                developers = d.get("developers", [])
+                metacritic = d.get("metacritic", {}).get("score", np.nan)
+                recommendations = d.get("recommendations", {}).get("total", 0)
+
+                return {
+                    "app_id":          app_id,
+                    "name":            d.get("name"),
+                    "release_date":    parsed_rel or raw_rel,
+                    "genres":          ", ".join(genres),
+                    "metacritic":      metacritic,
+                    "recommendations": recommendations,
+                    "publishers":      ", ".join(publishers),
+                    "developers":      ", ".join(developers),
+                    "is_free":         1 if d.get("is_free", False) else 0,
+                }
+            elif r.status_code == 429:
+                time.sleep(2.0 * (attempt + 1))
+            else:
+                time.sleep(0.3)
+        except Exception:
+            time.sleep(0.5 * (attempt + 1))
+    return {}
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 4. ADVANCED FEATURE ENGINEERING PIPELINE
+# ══════════════════════════════════════════════════════════════════════════════
+def apply_features(df_hist: pd.DataFrame, df_meta: Optional[pd.DataFrame] = None) -> pd.DataFrame:
+    """
+    Membangun fitur-fitur prediktif akurat berbasis domain Steam:
+      1. Waktu: month, year, dayofweek, quarter
+      2. Major Sales Kalender Steam: is_major_sale, major_sale_weight
+      3. Valve 30-Day Discount Cooldown: days_since_last_discount, is_cooldown_active
+      4. Normal Price Reconstruction: price_normal
+      5. Historical Discount Stats: hist_max_discount, hist_min_discount, hist_median_discount, discount_frequency
+      6. Rolling Statistics & Lags: rolling_mean_30, rolling_min_30, lag_price_7, lag_discount_7
+      7. Metadata Enrichment: game_age_years, metacritic, recommendations, log_recommendations, genre indicators
+    """
+    print("\n  [Feature Engineering] Memproses dan mengkalkulasi fitur domain Steam...")
+    df = df_hist.copy()
+    
+    # Standardisasi tipe data & filter anomali
+    df["app_id"] = pd.to_numeric(df["app_id"], errors="coerce")
+    df = df.dropna(subset=["app_id"])
+    df["app_id"] = df["app_id"].astype(int)
+    df["date"] = pd.to_datetime(df["date"])
+    df = df.sort_values(["app_id", "date"]).reset_index(drop=True)
+
+    # 1. Fitur Temporal Kalender
+    df["month"]     = df["date"].dt.month
+    df["year"]      = df["date"].dt.year
+    df["dayofweek"] = df["date"].dt.dayofweek
+    df["quarter"]   = df["date"].dt.quarter
+
+    # 2. Kalender Event Major Sales Steam
+    sales_info = df["month"].apply(get_major_sale_weight)
+    df["is_major_sale"]     = [s[0] for s in sales_info]
+    df["major_sale_weight"] = [s[1] for s in sales_info]
+
+    # 3. Rekonstruksi Harga Normal (Regular Price IDR)
+    if "regular_idr" in df.columns:
+        df["price_normal"] = np.where(
+            df["regular_idr"] > 0,
+            df["regular_idr"],
+            df.apply(
+                lambda r: r["price_idr"] / (1.0 - r["discount_pct"] / 100.0)
+                if 0 < r["discount_pct"] < 100 else r["price_idr"],
+                axis=1
+            )
+        )
+    else:
+        df["price_normal"] = df.apply(
+            lambda r: r["price_idr"] / (1.0 - r["discount_pct"] / 100.0)
+            if 0 < r["discount_pct"] < 100 else r["price_idr"],
+            axis=1
+        )
+    df["price_normal"] = df["price_normal"].clip(lower=1000.0, upper=10_000_000.0)
+
+    # 4. Valve Steam 30-Day Discount Cooldown Rule
+    df["last_disc_date"] = df["date"].where(df["discount_pct"] > 0)
+    df["last_disc_date"] = df.groupby("app_id")["last_disc_date"].ffill()
+    df["prev_disc_date"] = df.groupby("app_id")["last_disc_date"].shift(1)
+    df["days_since_last_discount"] = (df["date"] - df["prev_disc_date"]).dt.days.fillna(365.0)
+    df["days_since_last_discount"] = df["days_since_last_discount"].clip(lower=0.0, upper=1000.0)
+    df["is_cooldown_active"] = np.where(
+        (df["days_since_last_discount"] < 30.0) & (df["is_major_sale"] == 0),
+        1, 0
+    )
+    df.drop(columns=["last_disc_date", "prev_disc_date"], inplace=True, errors="ignore")
+
+    # 5. Statistik Diskon Historis per Game
+    grp_all = df.groupby("app_id")
+    df["hist_max_discount"] = grp_all["discount_pct"].transform("max")
+    df["has_discount"]      = (df["discount_pct"] > 0).astype(int)
+    df["discount_frequency"] = grp_all["has_discount"].transform("mean")
+
+    disc_pos = df[df["discount_pct"] > 0].groupby("app_id")["discount_pct"].median()
+    df["hist_median_discount"] = df["app_id"].map(disc_pos).fillna(df["hist_max_discount"] * 0.75).fillna(0.0)
+    
+    disc_min = df[df["discount_pct"] > 0].groupby("app_id")["discount_pct"].min()
+    df["hist_min_discount"] = df["app_id"].map(disc_min).fillna(0.0)
+
+    # 6. Rolling & Lag Statistics
+    grp_norm = df.groupby("app_id")["price_normal"]
+    df["rolling_mean_30"] = grp_norm.transform(lambda x: x.shift(1).rolling(30, min_periods=1).mean())
+    df["rolling_min_30"]  = grp_norm.transform(lambda x: x.shift(1).rolling(30, min_periods=1).min())
+    df["lag_price_7"]     = grp_norm.transform(lambda x: x.shift(7))
+    df["lag_discount_7"]  = df.groupby("app_id")["discount_pct"].transform(lambda x: x.shift(7))
+    df["lag_discount_30"] = df.groupby("app_id")["discount_pct"].transform(lambda x: x.shift(30))
+
+    # Fill NA untuk lag/rolling
+    for col in ["rolling_mean_30", "rolling_min_30", "lag_price_7", "lag_discount_7", "lag_discount_30"]:
+        df[col] = df.groupby("app_id")[col].transform(lambda x: x.ffill().bfill())
+        df[col] = df[col].fillna(0.0)
+
+    # 7. Metadata Enrichment & Usia Game
+    if df_meta is not None and not df_meta.empty:
+        df_m = df_meta.copy()
+        df_m["app_id"] = pd.to_numeric(df_m["app_id"], errors="coerce")
+        df_m = df_m.dropna(subset=["app_id"])
+        df_m["app_id"] = df_m["app_id"].astype(int)
+        df_m = df_m.drop_duplicates(subset=["app_id"])
+
+        meta_cols = [c for c in ["app_id", "release_date", "genres", "metacritic", "recommendations", "publishers", "is_free"] if c in df_m.columns]
+        df = pd.merge(df, df_m[meta_cols], on="app_id", how="left")
+
+        # Usia Game (Tahun)
+        if "release_date" in df.columns:
+            rel_dt = pd.to_datetime(df["release_date"], errors="coerce")
+            df["game_age_years"] = np.clip((df["date"] - rel_dt).dt.days / 365.25, 0.0, 30.0)
+            df["game_age_years"] = df["game_age_years"].fillna(3.0)
+        else:
+            df["game_age_years"] = 3.0
+
+        # Metacritic & Recommendations
+        if "metacritic" in df.columns:
+            df["metacritic"] = pd.to_numeric(df["metacritic"], errors="coerce").fillna(75.0)
+        else:
+            df["metacritic"] = 75.0
+
+        if "recommendations" in df.columns:
+            df["recommendations"] = pd.to_numeric(df["recommendations"], errors="coerce").fillna(0.0)
+            df["log_recommendations"] = np.log1p(df["recommendations"])
+        else:
+            df["recommendations"] = 0.0
+            df["log_recommendations"] = 0.0
+
+        # Genre indicator flags
+        if "genres" in df.columns:
+            genres_str = df["genres"].fillna("").astype(str).str.lower()
+            df["is_indie"]      = genres_str.str.contains("indie").astype(int)
+            df["is_action"]     = genres_str.str.contains("action").astype(int)
+            df["is_rpg"]        = genres_str.str.contains("rpg").astype(int)
+            df["is_strategy"]   = genres_str.str.contains("strategy").astype(int)
+            df["is_adventure"]  = genres_str.str.contains("adventure").astype(int)
+            df["is_simulation"] = genres_str.str.contains("simulation").astype(int)
+    else:
+        df["game_age_years"] = 3.0
+        df["metacritic"] = 75.0
+        df["recommendations"] = 0.0
+        df["log_recommendations"] = 0.0
+        df["is_indie"] = 0
+        df["is_action"] = 0
+        df["is_rpg"] = 0
+        df["is_strategy"] = 0
+        df["is_adventure"] = 0
+        df["is_simulation"] = 0
+
+    print(f"  [OK] Feature Engineering selesai: {df.shape[0]} baris, {df.shape[1]} kolom.")
+    return df
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 5. RESUMABLE CONCURRENT SCRAPER ENGINE
+# ══════════════════════════════════════════════════════════════════════════════
+class CheckpointManager:
+    def __init__(self, path: str = CHECKPOINT_FILE):
+        self.path = path
+        self.lock = Lock()
+        self.completed_app_ids = set()
+        self.failed_app_ids = set()
+        self.load()
+
+    def load(self):
+        if os.path.exists(self.path):
+            try:
+                with open(self.path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    self.completed_app_ids = set(data.get("completed", []))
+                    self.failed_app_ids = set(data.get("failed", []))
+            except Exception:
+                pass
+
+    def save(self):
+        with self.lock:
+            try:
+                with open(self.path, "w", encoding="utf-8") as f:
+                    json.dump({
+                        "completed": list(self.completed_app_ids),
+                        "failed": list(self.failed_app_ids),
+                        "last_updated": datetime.utcnow().isoformat(),
+                    }, f, indent=2)
+            except Exception:
+                pass
+
+    def mark_completed(self, app_id: int):
+        with self.lock:
+            self.completed_app_ids.add(app_id)
+            if app_id in self.failed_app_ids:
+                self.failed_app_ids.remove(app_id)
+
+    def mark_failed(self, app_id: int):
+        with self.lock:
+            self.failed_app_ids.add(app_id)
+
+
+def scrape_single_game(app_id: int, name: str, since_days: int) -> Tuple[int, List[Dict], Optional[Dict]]:
+    """Worker function untuk mengambil histori harga dan metadata game."""
+    session = requests.Session()
+    session.headers.update(HEADERS)
+
+    # 1. Lookup UUID ITAD
+    uuid = lookup_uuid(app_id, session)
+    hist_rows = []
+    if uuid:
+        hist_rows = get_price_history(uuid, app_id, name, session, since_days=since_days)
+
+    # 2. Ambil Metadata Steam Store
+    meta_dict = get_steam_metadata(app_id, session)
+    if not meta_dict and name:
+        meta_dict = {
+            "app_id": app_id,
+            "name": name,
+            "release_date": None,
+            "genres": "",
+            "metacritic": np.nan,
+            "recommendations": 0,
+            "publishers": "",
+            "developers": "",
+            "is_free": 0,
+        }
+
+    return app_id, hist_rows, meta_dict
+
+
+def run_mass_scrape(max_games: int, workers: int, since_days: int, resume: bool, use_mlflow: bool):
+    """Menjalankan scraping massal katalog game Steam secara paralel dan tahan interupsi."""
+    start_time = datetime.now()
+    checkpoint = CheckpointManager()
+
+    # 1. Kumpulkan daftar katalog game
+    catalog = get_all_steam_catalog(max_games)
+    all_app_ids = list(catalog.keys())
+
+    # Filter yang sudah selesai jika resume
+    if resume and checkpoint.completed_app_ids:
+        app_ids_to_scrape = [aid for aid in all_app_ids if aid not in checkpoint.completed_app_ids]
+        print(f"  [Resume] {len(checkpoint.completed_app_ids)} game sudah ada di checkpoint. "
+              f"Melanjutkan {len(app_ids_to_scrape)} game tersisa.")
+    else:
+        app_ids_to_scrape = all_app_ids
+        if not resume and os.path.exists(CHECKPOINT_FILE):
+            try:
+                os.remove(CHECKPOINT_FILE)
+            except Exception:
+                pass
+            checkpoint = CheckpointManager()
+
+    # Load data yang sudah ada jika resume
+    all_history = []
+    all_meta = []
+    if resume and os.path.exists(HISTORY_CSV) and os.path.exists(META_CSV):
+        try:
+            df_h_exist = pd.read_csv(HISTORY_CSV)
+            all_history = df_h_exist.to_dict("records")
+            df_m_exist = pd.read_csv(META_CSV)
+            all_meta = df_m_exist.to_dict("records")
+            print(f"  [Resume] Memuat {len(all_history)} baris histori dan {len(all_meta)} metadata sebelumnya.")
+        except Exception:
+            pass
+
+    print(f"\n[2/4] Memulai Concurrent Scraping ({len(app_ids_to_scrape)} game, {workers} workers, ~{since_days} hari histori)...")
+
+    success_count = 0
+    fail_count = 0
+    buffer_counter = 0
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = {
+            executor.submit(scrape_single_game, aid, catalog[aid], since_days): aid
+            for aid in app_ids_to_scrape
+        }
+
+        with tqdm(total=len(futures), desc="  Scraping Games", unit="game") as pbar:
+            for future in as_completed(futures):
+                aid = futures[future]
+                try:
+                    app_id, hist_rows, meta_dict = future.result()
+                    if hist_rows:
+                        all_history.extend(hist_rows)
+                        success_count += 1
+                        checkpoint.mark_completed(app_id)
+                    else:
+                        fail_count += 1
+                        checkpoint.mark_failed(app_id)
+
+                    if meta_dict:
+                        all_meta.append(meta_dict)
+
+                except Exception as e:
+                    fail_count += 1
+                    checkpoint.mark_failed(aid)
+
+                pbar.update(1)
+                buffer_counter += 1
+
+                # Simpan buffer berkala setiap 50 game
+                if buffer_counter >= 50:
+                    buffer_counter = 0
+                    checkpoint.save()
+                    if all_history:
+                        pd.DataFrame(all_history).to_csv(HISTORY_CSV, index=False)
+                    if all_meta:
+                        pd.DataFrame(all_meta).to_csv(META_CSV, index=False)
+
+    # Simpan checkpoint final
+    checkpoint.save()
+
+    # 3. Proses Akhir & Feature Engineering
+    print(f"\n[3/4] Menggabungkan dataset & feature engineering...")
+    if not all_history:
+        print("  [ERROR] Tidak ada data histori yang berhasil diambil.")
+        return None, None, None
+
+    df_hist = pd.DataFrame(all_history).drop_duplicates(subset=["app_id", "date", "shop"])
+    df_meta = pd.DataFrame(all_meta).drop_duplicates(subset=["app_id"]) if all_meta else pd.DataFrame()
+
+    # Simpan raw files
+    df_hist.to_csv(HISTORY_CSV, index=False)
+    if not df_meta.empty:
+        df_meta.to_csv(META_CSV, index=False)
+    print(f"  [OK] Raw Histori : {HISTORY_CSV} ({len(df_hist)} baris)")
+    print(f"  [OK] Raw Metadata: {META_CSV} ({len(df_meta)} game)")
+
+    # Terapkan feature engineering lengkap
+    df_ml = apply_features(df_hist, df_meta)
+    df_ml.to_csv(ML_READY_CSV, index=False)
+    print(f"  [OK] ML Ready CSV: {ML_READY_CSV} ({len(df_ml)} baris)")
+
+    # Sinkronisasi ke subdirektori proyek_mining
+    for target in SYNC_TARGETS:
+        try:
+            target_dir = os.path.dirname(target)
+            if os.path.exists(target_dir):
+                if "clean" in target:
+                    df_clean = df_ml[df_ml["shop"] == "Steam"].copy()
+                    df_clean.to_csv(target, index=False)
+                else:
+                    df_ml.to_csv(target, index=False)
+                print(f"  [SYNC] Diperbarui -> {target}")
+        except Exception as e:
+            print(f"  [WARN] Gagal sync ke {target}: {e}")
+
+    duration_min = (datetime.now() - start_time).total_seconds() / 60.0
+    stats = {
+        "games_target":       max_games,
+        "games_attempted":    len(app_ids_to_scrape),
+        "games_with_history": success_count,
+        "games_failed":       fail_count,
+        "total_rows":         len(df_ml),
+        "unique_games_in_df": df_ml["app_id"].nunique(),
+        "duration_minutes":   round(duration_min, 2),
+    }
+
+    print("\n" + "=" * 60)
+    print(f"  Scraping & Feature Pipeline Selesai ({duration_min:.1f} menit)")
+    print(f"  Total Game Unik   : {stats['unique_games_in_df']}")
+    print(f"  Total Baris ML    : {stats['total_rows']}")
+    print(f"  File Dataset Siap : {ML_READY_CSV}")
+    print("=" * 60)
+
+    # 4. MLflow Logging
+    if use_mlflow:
+        _log_to_mlflow(stats)
+
+    return df_hist, df_meta, stats
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 6. DAILY UPDATE PIPELINE
+# ══════════════════════════════════════════════════════════════════════════════
+def run_update(use_mlflow: bool):
+    """Update harga terkini hari ini tanpa scrape ulang seluruh histori."""
+    print("[UPDATE] Menjalankan update harga terkini hari ini...")
+    for p in [ML_READY_CSV, META_CSV]:
+        if not os.path.exists(p):
+            print(f"  [ERROR] {p} tidak ditemukan. Jalankan scraping penuh dulu.")
+            return
+
+    df_ml   = pd.read_csv(ML_READY_CSV)
+    df_meta = pd.read_csv(META_CSV)
+    df_ml["date"] = pd.to_datetime(df_ml["date"])
+
+    df_meta["app_id"] = pd.to_numeric(df_meta["app_id"], errors="coerce")
+    df_meta = df_meta.dropna(subset=["app_id"])
+    df_meta["app_id"] = df_meta["app_id"].astype(int)
+
+    all_app_ids = df_meta["app_id"].unique().tolist()
+    app_id_to_name = df_meta.set_index("app_id")["name"].to_dict()
+    today_str = datetime.utcnow().strftime("%Y-%m-%d")
+    today_dt  = pd.to_datetime(today_str)
+
+    print(f"  Mengambil harga hari ini ({today_str}) untuk {len(all_app_ids)} game...")
+
+    session = requests.Session()
+    session.headers.update(HEADERS)
+
+    uuid_map = {}
+    uuid_list = []
+    for app_id in tqdm(all_app_ids, desc="  Lookup UUID"):
+        uuid = lookup_uuid(app_id, session)
         if uuid:
-            itad_uuids_to_process.append(uuid)
-            uuid_to_meta_map[uuid] = {"app_id": app_id, "game_name": app_id_to_name_map.get(app_id, f"Unknown Game {app_id}")}
-        time.sleep(DELAY/2) # Delay lebih kecil untuk lookup
+            uuid_map[uuid] = (app_id, app_id_to_name.get(app_id, f"Game {app_id}"))
+            uuid_list.append(uuid)
+        time.sleep(0.05)
 
-    if not itad_uuids_to_process:
-        print("  Tidak ada UUID yang ditemukan untuk diproses.")
-        return []
+    if not uuid_list:
+        print("  [WARN] Tidak ada UUID yang ditemukan.")
+        return
 
-    url = f"{BASE_URL}/games/prices/v3"
-    params = {"key": ITAD_API_KEY, "country": COUNTRY, "deals": "true"}
     today_records = []
+    chunk_size = 200
+    for i in range(0, len(uuid_list), chunk_size):
+        chunk = uuid_list[i:i + chunk_size]
+        try:
+            r = session.post(
+                f"{BASE_URL}/games/prices/v3",
+                params={"key": ITAD_API_KEY, "country": COUNTRY, "deals": "true"},
+                json=chunk,
+                timeout=30
+            )
+            if r.status_code == 200:
+                for item in r.json():
+                    uuid = item.get("id")
+                    meta = uuid_map.get(uuid)
+                    if not meta:
+                        continue
+                    app_id, game_name = meta
+                    deals = item.get("deals", [])
+                    current_deal = next(
+                        (d for d in deals if d.get("shop", {}).get("name") == "Steam"),
+                        deals[0] if deals else None
+                    )
+                    if not current_deal:
+                        continue
+                    today_records.append({
+                        "app_id":       app_id,
+                        "game_name":    game_name,
+                        "date":         today_str,
+                        "price_idr":    current_deal.get("price", {}).get("amount"),
+                        "regular_idr":  current_deal.get("regular", {}).get("amount"),
+                        "discount_pct": current_deal.get("cut", 0),
+                        "shop":         current_deal.get("shop", {}).get("name", "Steam"),
+                    })
+        except Exception as e:
+            print(f"  [ERROR] Batch {i}: {e}")
 
-    print(f"  Mengambil harga saat ini untuk {len(itad_uuids_to_process)} UUIDs...")
+    if not today_records:
+        print("  [WARN] Tidak ada data harga baru.")
+        return
+
+    df_today = pd.DataFrame(today_records)
+    df_today["date"] = pd.to_datetime(df_today["date"])
+
+    app_ids_today = df_today["app_id"].unique()
+    df_ml_filtered = df_ml[
+        ~((df_ml["date"] == today_dt) & (df_ml["app_id"].isin(app_ids_today)))
+    ].copy()
+
+    df_updated = pd.concat([df_ml_filtered, df_today], ignore_index=True)
+    df_updated = apply_features(df_updated, df_meta)
+    df_updated.to_csv(ML_READY_CSV, index=False)
+
+    for target in SYNC_TARGETS:
+        try:
+            if "clean" in target:
+                df_updated[df_updated["shop"] == "Steam"].to_csv(target, index=False)
+            else:
+                df_updated.to_csv(target, index=False)
+        except Exception:
+            pass
+
+    print(f"  [OK] {len(df_today)} harga hari ini ditambahkan. Total: {len(df_updated)} baris.")
+    if use_mlflow:
+        _log_to_mlflow({
+            "mode": "daily_update",
+            "date": today_str,
+            "new_rows": len(df_today),
+            "total_rows": len(df_updated),
+        }, run_name=f"update_{today_str}")
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 7. DAGSHUB MLFLOW TRACKING
+# ══════════════════════════════════════════════════════════════════════════════
+def _log_to_mlflow(stats: dict, run_name: Optional[str] = None):
     try:
-        r = requests.post(url, params=params, json=itad_uuids_to_process, timeout=30)
-        r.raise_for_status()
-        data = r.json()
+        mlflow.set_tracking_uri(MLFLOW_TRACKING_URI)
+        mlflow.set_experiment(EXPERIMENT_NAME)
+        os.environ.setdefault("MLFLOW_TRACKING_USERNAME", DAGSHUB_USERNAME)
+        os.environ.setdefault("MLFLOW_TRACKING_PASSWORD", DAGSHUB_TOKEN)
 
-        for item in data:
-            uuid = item.get("id")
-            meta = uuid_to_meta_map.get(uuid)
-            if not meta:
-                continue
+        if run_name is None:
+            run_name = f"mass_scrape_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
 
-            app_id = meta["app_id"]
-            game_name = meta["game_name"]
-            deals = item.get("deals", [])
+        with mlflow.start_run(run_name=run_name):
+            params  = {k: str(v) for k, v in stats.items() if isinstance(v, (str, bool))}
+            metrics = {k: float(v) for k, v in stats.items() if isinstance(v, (int, float))}
 
-            # Cari deal dari Steam atau deal pertama yang tersedia
-            current_deal = None
-            for deal in deals:
-                if deal.get("shop", {}).get("name") == "Steam":
-                    current_deal = deal
-                    break
+            mlflow.log_params(params)
+            mlflow.log_metrics(metrics)
 
-            if not current_deal and deals: # Jika tidak ada deal Steam, ambil deal pertama
-                 current_deal = deals[0]
+            for csv_path in [HISTORY_CSV, META_CSV, ML_READY_CSV]:
+                if os.path.exists(csv_path):
+                    mlflow.log_artifact(csv_path, artifact_path="data")
 
-            if current_deal:
-                price_info = current_deal.get("price", {})
-                regular_info = current_deal.get("regular", {})
-
-                today_records.append({
-                    "app_id": app_id,
-                    "game_name": game_name,
-                    "date": datetime.utcnow().strftime("%Y-%m-%d"), # Tanggal hari ini
-                    "price_usd": price_info.get("amount"),
-                    "regular_usd": regular_info.get("amount"),
-                    "discount_pct": current_deal.get("cut", 0),
-                    "shop": current_deal.get("shop", {}).get("name", "Unknown")
-                })
-
-    except requests.exceptions.RequestException as e:
-        print(f"  [ERROR] Kesalahan permintaan saat mengambil harga batch saat ini: {e}")
+        print(f"  [OK] MLflow run tercatat di DagsHub: {MLFLOW_TRACKING_URI}")
     except Exception as e:
-        print(f"  [ERROR] Kesalahan tak terduga saat memproses harga batch saat ini: {e}")
-
-    return today_records
+        print(f"  [WARN] MLflow logging dilewati: {e}")
 
 
-# --- Persiapkan data untuk mengambil harga hari ini ---
-# Ambil semua app_id unik dari metadata (yang berisi semua game yang di-scrape)
-all_app_ids = df_meta['app_id'].unique().tolist()
-app_id_to_name_map = df_meta.set_index('app_id')['name'].to_dict()
-
-# Ambil harga hari ini
-fetched_today_prices = get_current_prices_batch_updated(all_app_ids, app_id_to_name_map)
-df_today_prices = pd.DataFrame(fetched_today_prices)
-
-if not df_today_prices.empty:
-    df_today_prices["date"] = pd.to_datetime(df_today_prices["date"])
-    print(f"✅ Berhasil mengambil {len(df_today_prices)} entri harga baru untuk hari ini.")
-
-    # --- Tambahkan data baru ke ml_ready_dataset yang sudah ada ---
-    # Tentukan tanggal hari ini (sebagai objek datetime untuk perbandingan)
-    today_date_dt = pd.to_datetime(datetime.utcnow().strftime("%Y-%m-%d"))
-
-    # Saring entri yang ada untuk tanggal hari ini dan app_id yang baru diambil
-    # Ini mencegah entri duplikat jika skrip dijalankan berkali-kali pada hari yang sama
-    app_ids_in_today_fetch = df_today_prices['app_id'].unique()
-
-    df_ml_ready_filtered = df_ml_ready[
-        ~((df_ml_ready['date'] == today_date_dt) &
-          (df_ml_ready['app_id'].isin(app_ids_in_today_fetch)))
-    ].copy() # Gunakan .copy() untuk menghindari SettingWithCopyWarning
-
-    df_updated = pd.concat([df_ml_ready_filtered, df_today_prices], ignore_index=True)
-
-    # --- Terapkan ulang rekayasa fitur untuk konsistensi ---
-    # Urutkan nilai terlebih dahulu untuk memastikan perhitungan rolling window yang benar
-    df_updated = df_updated.sort_values(["app_id", "date"]).reset_index(drop=True)
-
-    df_updated["month"] = df_updated["date"].dt.month
-    df_updated["year"] = df_updated["date"].dt.year
-
-    # Perhitungan rolling harus dilakukan per game (app_id)
-    df_updated["rolling_mean_30"] = df_updated.groupby("app_id")["price_usd"].transform(
-        lambda x: x.rolling(30, min_periods=1).mean()
+# ══════════════════════════════════════════════════════════════════════════════
+# MAIN CLI
+# ══════════════════════════════════════════════════════════════════════════════
+def main():
+    parser = argparse.ArgumentParser(
+        description="Steam Game Price Predictor — Enterprise-Grade Mass Scraper & Feature Pipeline"
     )
-
-    df_updated["rolling_min_30"] = df_updated.groupby("app_id")["price_usd"].transform(
-        lambda x: x.rolling(30, min_periods=1).min()
+    parser.add_argument(
+        "--max-games", type=int, default=DEFAULT_MAX_GAMES,
+        help=f"Target jumlah game yang di-scrape (default: {DEFAULT_MAX_GAMES}, 0 untuk semua)"
     )
+    parser.add_argument(
+        "--workers", type=int, default=DEFAULT_WORKERS,
+        help=f"Jumlah concurrent worker threads (default: {DEFAULT_WORKERS})"
+    )
+    parser.add_argument(
+        "--since-days", type=int, default=DEFAULT_SINCE_DAYS,
+        help=f"Rentang histori harga dalam hari (default: {DEFAULT_SINCE_DAYS} = ~5 tahun)"
+    )
+    parser.add_argument(
+        "--resume", action="store_true",
+        help="Lanjutkan proses scraping dari checkpoint sebelumnya tanpa mengulang"
+    )
+    parser.add_argument(
+        "--update-only", action="store_true",
+        help="Hanya update harga terkini hari ini tanpa scrape ulang histori"
+    )
+    parser.add_argument(
+        "--no-mlflow", action="store_true",
+        help="Nonaktifkan tracking ke DagsHub MLflow"
+    )
+    args = parser.parse_args()
 
-    # Hitung ulang is_low_price berdasarkan harga minimum keseluruhan yang diperbarui
-    df_updated["min_price_overall"] = df_updated.groupby("app_id")["price_usd"].transform("min")
-    df_updated["is_low_price"] = (
-        df_updated["price_usd"] <= df_updated["min_price_overall"] * 1.1
-    ).astype(int)
-    df_updated = df_updated.drop(columns=["min_price_overall"]) # Hapus kolom pembantu
+    use_mlflow = not args.no_mlflow
+
+    print("=" * 65)
+    print("  Steam Game Price Predictor — Enriched Mass Scraper Pipeline")
+    print(f"  Target Games : {args.max_games if args.max_games > 0 else 'ALL'}")
+    print(f"  Workers      : {args.workers} concurrent threads")
+    print(f"  MLflow       : {'Aktif (' + MLFLOW_TRACKING_URI + ')' if use_mlflow else 'Nonaktif'}")
+    print("=" * 65)
+
+    if args.update_only:
+        run_update(use_mlflow)
+    else:
+        run_mass_scrape(
+            max_games=args.max_games,
+            workers=args.workers,
+            since_days=args.since_days,
+            resume=args.resume,
+            use_mlflow=use_mlflow,
+        )
+
+    print("\n[4/4] Selesai.")
+    print("  Langkah selanjutnya untuk melatih model:")
+    print("    python 01_train.py --input ml_ready_steam_clean.csv")
 
 
-    # Simpan DataFrame yang telah diperbarui
-    df_updated.to_csv(ML_READY_FILE, index=False)
-    print(f" Berhasil memperbarui {ML_READY_FILE} dengan harga hari ini. Total baris: {len(df_updated)}")
-
-       # Tampilkan beberapa baris terakhir dari data yang diperbarui untuk konfirmasi
-    print("\nHead dari ml_ready_dataset.csv yang diperbarui:")
-    print(df_updated.tail().to_string())
-
-else:
-    print("⚠️ Tidak ada data harga baru yang diambil untuk hari ini. CSV tidak diperbarui.")
-
-print("\n✅ Skrip pembaruan harian selesai.")
+if __name__ == "__main__":
+    main()
