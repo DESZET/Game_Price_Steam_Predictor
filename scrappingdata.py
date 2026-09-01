@@ -85,6 +85,7 @@ MLFLOW_TRACKING_URI = os.getenv(
 )
 EXPERIMENT_NAME = "steam-data-scraping"
 
+OUTPUT_DIR = "dataset_steam"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 USER_AGENT = (
@@ -243,6 +244,7 @@ def get_all_steam_catalog(target_count: int = DEFAULT_MAX_GAMES) -> Dict[int, st
     print(f"  [OK] Total {len(combined)} game Steam unik berhasil dijaring.")
     return combined
 
+GAME_LIST = get_popular_steam_games(MAX_GAMES_TO_SCRAPE)
 
 # ══════════════════════════════════════════════════════════════════════════════
 # 3. ITAD & STEAM STORE API CONCURRENT FETCHER
@@ -272,13 +274,13 @@ def lookup_uuid(app_id: int, session: requests.Session, retries: int = 3) -> Opt
 
 def get_price_history(uuid: str, app_id: int, name: str,
                       session: requests.Session, since_days: int = DEFAULT_SINCE_DAYS) -> List[Dict]:
-    """Ambil riwayat transaksi harga & diskon dari ITAD API."""
+    """Ambil riwayat transaksi harga & diskon resmi Steam IDR dari ITAD API."""
     since = (datetime.now(timezone.utc) - timedelta(days=since_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
     for attempt in range(3):
         try:
             r = session.get(
                 f"{BASE_URL}/games/history/v2",
-                params={"key": ITAD_API_KEY, "id": uuid, "country": COUNTRY, "since": since},
+                params={"key": ITAD_API_KEY, "id": uuid, "country": COUNTRY, "shops": 61, "since": since},
                 timeout=15
             )
             if r.status_code == 200:
@@ -288,13 +290,19 @@ def get_price_history(uuid: str, app_id: int, name: str,
                     shop = d.get("shop", {})
                     price_val = deal.get("price", {}).get("amount")
                     reg_val   = deal.get("regular", {}).get("amount")
+                    curr      = deal.get("price", {}).get("currency", "IDR")
                     if price_val is not None:
+                        p_float = float(price_val)
+                        reg_float = float(reg_val) if reg_val is not None else p_float
+                        if curr == "USD" or p_float < 500:
+                            p_float *= 16000.0
+                            reg_float *= 16000.0
                         rows.append({
                             "app_id":       app_id,
                             "game_name":    name,
                             "date":         d.get("timestamp", "")[:10],
-                            "price_idr":    float(price_val),
-                            "regular_idr":  float(reg_val) if reg_val is not None else float(price_val),
+                            "price_idr":    p_float,
+                            "regular_idr":  reg_float,
                             "discount_pct": float(deal.get("cut", 0)),
                             "shop":         shop.get("name", "Steam"),
                         })
@@ -359,6 +367,8 @@ def get_steam_metadata(app_id: int, session: requests.Session) -> Dict:
             time.sleep(0.5 * (attempt + 1))
     return {}
 
+all_history = []
+meta_data = []
 
 # ══════════════════════════════════════════════════════════════════════════════
 # 4. ADVANCED FEATURE ENGINEERING PIPELINE
@@ -745,7 +755,7 @@ def run_update(use_mlflow: bool):
 
     all_app_ids = df_meta["app_id"].unique().tolist()
     app_id_to_name = df_meta.set_index("app_id")["name"].to_dict()
-    today_str = datetime.utcnow().strftime("%Y-%m-%d")
+    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     today_dt  = pd.to_datetime(today_str)
 
     print(f"  Mengambil harga hari ini ({today_str}) untuk {len(all_app_ids)} game...")
@@ -773,7 +783,7 @@ def run_update(use_mlflow: bool):
         try:
             r = session.post(
                 f"{BASE_URL}/games/prices/v3",
-                params={"key": ITAD_API_KEY, "country": COUNTRY, "deals": "true"},
+                params={"key": ITAD_API_KEY, "country": COUNTRY, "shops": 61, "deals": "true"},
                 json=chunk,
                 timeout=30
             )
@@ -791,15 +801,24 @@ def run_update(use_mlflow: bool):
                     )
                     if not current_deal:
                         continue
-                    today_records.append({
-                        "app_id":       app_id,
-                        "game_name":    game_name,
-                        "date":         today_str,
-                        "price_idr":    current_deal.get("price", {}).get("amount"),
-                        "regular_idr":  current_deal.get("regular", {}).get("amount"),
-                        "discount_pct": current_deal.get("cut", 0),
-                        "shop":         current_deal.get("shop", {}).get("name", "Steam"),
-                    })
+                    p_val = current_deal.get("price", {}).get("amount")
+                    reg_val = current_deal.get("regular", {}).get("amount")
+                    curr = current_deal.get("price", {}).get("currency", "IDR")
+                    if p_val is not None:
+                        p_float = float(p_val)
+                        reg_float = float(reg_val) if reg_val is not None else p_float
+                        if curr == "USD" or p_float < 500:
+                            p_float *= 16000.0
+                            reg_float *= 16000.0
+                        today_records.append({
+                            "app_id":       app_id,
+                            "game_name":    game_name,
+                            "date":         today_str,
+                            "price_idr":    p_float,
+                            "regular_idr":  reg_float,
+                            "discount_pct": float(current_deal.get("cut", 0)),
+                            "shop":         current_deal.get("shop", {}).get("name", "Steam"),
+                        })
         except Exception as e:
             print(f"  [ERROR] Batch {i}: {e}")
 
