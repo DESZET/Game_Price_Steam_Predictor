@@ -1,0 +1,23 @@
+# Steam Price Predictor — Dependencies
+# Install: pip install -r requirements.txt
+
+# Core ML
+scikit-learn>=1.4.0,<1.9.0
+numpy>=1.26.0
+pandas>=2.2.0
+joblib>=1.3.0
+
+# MLflow + DagsHub tracking
+mlflow>=2.12.0
+dagshub>=0.3.8          # optional: memudahkan setup auth DagsHub
+
+# Web server (FastAPI)
+fastapi>=0.111.0
+uvicorn[standard]>=0.29.0
+
+# Visualisasi
+matplotlib>=3.8.0
+
+# HTTP (untuk scraper)
+requests>=2.31.0
+tqdm>=4.66.0

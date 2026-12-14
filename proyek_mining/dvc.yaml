@@ -1,0 +1,24 @@
+stages:
+  train:
+    cmd: python 01_train.py --input dataset_steam/ml_ready_dataset.csv
+    deps:
+      - 01_train.py
+      - model_pipeline.py
+      - dataset_steam/ml_ready_dataset.csv
+    outs:
+      - model_price_steam.joblib
+      - model_discount_steam.joblib
+      - ml_ready_steam_clean.csv
+      - evaluation_metrics.json
+    plots:
+      - training_report.png
+
+  predict:
+    cmd: python 02_predict.py
+    deps:
+      - 02_predict.py
+      - model_price_steam.joblib
+      - model_discount_steam.joblib
+      - ml_ready_steam_clean.csv
+    plots:
+      - predict_report.png

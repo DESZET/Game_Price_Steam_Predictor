@@ -1,0 +1,172 @@
+{
+  "model_version": "steam-price-discount-v1",
+  "dataset": {
+    "rows": 12671,
+    "games": 713,
+    "date_start": "2024-12-11",
+    "date_end": "2026-05-12",
+    "price_mean_idr": 254436.60460894956,
+    "price_median_idr": 186299.0,
+    "price_min_idr": 6999.0,
+    "price_max_idr": 1149000.0,
+    "discount_rate": 0.4829137400363034,
+    "rows_with_discount": 6119,
+    "rows_without_discount": 6552,
+    "columns": 25
+  },
+  "split": {
+    "train_rows": 10117,
+    "test_rows": 2554,
+    "cutoff_date": "2026-02-19",
+    "train_start": "2024-12-11",
+    "train_end": "2026-02-18",
+    "test_end": "2026-05-12",
+    "protocol": "chronological one-record-ahead evaluation; test features use only earlier observed records",
+    "limitations": [
+      "This holdout is not a simulation of the complete 12-month recommendation horizon.",
+      "Price evaluation is conditional on the regular price recorded for each test row.",
+      "Recommendation counts are a current metadata snapshot, not historical snapshots."
+    ]
+  },
+  "price_model": {
+    "mae": 21830.081160383583,
+    "rmse": 49647.86455576069,
+    "r2": 0.9457958472978429,
+    "baseline_linear_regression": {
+      "mae": 78936.3256278255,
+      "rmse": 107458.54629526898,
+      "r2": 0.7460703959770103
+    },
+    "baseline_decision_tree": {
+      "mae": 29739.754181830347,
+      "rmse": 67808.23851537233,
+      "r2": 0.8988894812552563
+    }
+  },
+  "discount_model": {
+    "auc": 0.9872040522548282,
+    "baseline_decision_tree_auc": 0.9587085648591683
+  },
+  "feature_importance_price": [
+    {
+      "feature": "price_normal",
+      "importance_pct": 67.23674172472671
+    },
+    {
+      "feature": "days_since_last_discount",
+      "importance_pct": 7.865423803615598
+    },
+    {
+      "feature": "hist_max_discount",
+      "importance_pct": 7.101925207313971
+    },
+    {
+      "feature": "discount_frequency",
+      "importance_pct": 6.6676962076199695
+    },
+    {
+      "feature": "hist_median_discount",
+      "importance_pct": 6.004602878629733
+    },
+    {
+      "feature": "rolling_mean_30",
+      "importance_pct": 1.085971871759109
+    },
+    {
+      "feature": "rolling_min_30",
+      "importance_pct": 0.9656039300538065
+    },
+    {
+      "feature": "rolling_max_30",
+      "importance_pct": 0.9276935460578886
+    },
+    {
+      "feature": "year",
+      "importance_pct": 0.7551170962438778
+    },
+    {
+      "feature": "month",
+      "importance_pct": 0.5852564103965956
+    },
+    {
+      "feature": "lag_price_7",
+      "importance_pct": 0.2935103550204768
+    },
+    {
+      "feature": "price_tier",
+      "importance_pct": 0.2617652296716214
+    },
+    {
+      "feature": "dayofweek",
+      "importance_pct": 0.24869173889066148
+    },
+    {
+      "feature": "game_age_years",
+      "importance_pct": 0.0
+    },
+    {
+      "feature": "log_recommendations",
+      "importance_pct": 0.0
+    }
+  ],
+  "features": {
+    "price": [
+      "price_normal",
+      "month",
+      "year",
+      "dayofweek",
+      "rolling_mean_30",
+      "rolling_min_30",
+      "rolling_max_30",
+      "lag_price_7",
+      "price_tier",
+      "hist_max_discount",
+      "hist_median_discount",
+      "discount_frequency",
+      "days_since_last_discount",
+      "game_age_years",
+      "log_recommendations"
+    ],
+    "discount": [
+      "month",
+      "year",
+      "dayofweek",
+      "rolling_mean_30",
+      "rolling_min_30",
+      "lag_discount_7",
+      "price_tier",
+      "hist_max_discount",
+      "hist_median_discount",
+      "discount_frequency",
+      "days_since_last_discount",
+      "game_age_years",
+      "log_recommendations"
+    ]
+  },
+  "feature_definitions": {
+    "rolling_30": "30 prior records per game, not 30 calendar days",
+    "lag_7": "7 prior records per game",
+    "historical_discount_statistics": "expanding statistics over rows before the prediction row",
+    "price_tier_idr_bins": [
+      50000,
+      150000,
+      300000,
+      500000
+    ],
+    "days_since_last_discount": "calendar days since the previous discount record"
+  },
+  "parameters": {
+    "random_forest": {
+      "n_estimators": 300,
+      "max_depth": 15,
+      "min_samples_leaf": 3,
+      "random_state": 42
+    },
+    "hist_gradient_boosting": {
+      "max_iter": 300,
+      "max_depth": 5,
+      "learning_rate": 0.05,
+      "random_state": 42
+    }
+  }
+}
