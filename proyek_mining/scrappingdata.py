@@ -67,13 +67,6 @@ META_CSV       = os.path.join(OUTPUT_DIR, "game_metadata.csv")
 ML_READY_CSV   = os.path.join(OUTPUT_DIR, "ml_ready_dataset.csv")
 CHECKPOINT_FILE= os.path.join(OUTPUT_DIR, "scraping_checkpoint.json")
 
-# Target copy untuk integrasi sub-folder
-SYNC_TARGETS = [
-    "ml_ready_dataset.csv",
-    "ml_ready_steam_clean.csv",
-    os.path.join("GAME_PREDICTION", "ml_ready_steam_clean.csv"),
-]
-
 # DagsHub MLflow Config
 DAGSHUB_USERNAME    = os.getenv("MLFLOW_TRACKING_USERNAME", "DESZET")
 DAGSHUB_REPO        = os.getenv("DAGSHUB_REPO",             "proyek_mining")
@@ -556,7 +549,7 @@ def run_mass_scrape(max_games: int, workers: int, since_days: int, resume: bool,
         print("  [ERROR] Tidak ada data histori yang berhasil diambil.")
         return None, None, None
 
-    df_hist = pd.DataFrame(all_history).drop_duplicates(subset=["app_id", "date", "shop"])
+    df_hist = pd.DataFrame(all_history).drop_duplicates(subset=["app_id", "date", "shop", "price_idr", "discount_pct"])
     df_meta = pd.DataFrame(all_meta).drop_duplicates(subset=["app_id"]) if all_meta else pd.DataFrame()
 
     # Simpan raw files
@@ -571,23 +564,7 @@ def run_mass_scrape(max_games: int, workers: int, since_days: int, resume: bool,
     df_ml.to_csv(ML_READY_CSV, index=False)
     print(f"  [OK] ML Ready CSV: {ML_READY_CSV} ({len(df_ml)} baris)")
 
-    # Sinkronisasi dataset ke root proyek dan folder aplikasi
-    for target in SYNC_TARGETS:
-        try:
-            target_dir = os.path.dirname(target) or "."
-            if os.path.exists(target_dir):
-                if target.endswith("ml_ready_dataset.csv"):
-                    df_ml.to_csv(target, index=False)
-                else:
-                    df_clean = df_ml[
-                        (df_ml["shop"] == "Steam")
-                        & (pd.to_numeric(df_ml["price_idr"], errors="coerce") > 0)
-                        & (pd.to_numeric(df_ml["price_idr"], errors="coerce") <= 5_000_000)
-                    ].copy()
-                    df_clean.to_csv(target, index=False)
-                print(f"  [SYNC] Diperbarui -> {target}")
-        except Exception as e:
-            print(f"  [WARN] Gagal sync ke {target}: {e}")
+    # Only training publishes matching cleaned data and model bundles.
 
     duration_min = (datetime.now() - start_time).total_seconds() / 60.0
     stats = {
@@ -717,19 +694,7 @@ def run_update(use_mlflow: bool):
     df_updated = apply_features(df_updated, df_meta)
     df_updated.to_csv(ML_READY_CSV, index=False)
 
-    for target in SYNC_TARGETS:
-        try:
-            if target.endswith("ml_ready_dataset.csv"):
-                df_updated.to_csv(target, index=False)
-            else:
-                df_clean = df_updated[
-                    (df_updated["shop"] == "Steam")
-                    & (pd.to_numeric(df_updated["price_idr"], errors="coerce") > 0)
-                    & (pd.to_numeric(df_updated["price_idr"], errors="coerce") <= 5_000_000)
-                ]
-                df_clean.to_csv(target, index=False)
-        except Exception:
-            pass
+
 
     print(f"  [OK] {len(df_today)} harga hari ini ditambahkan. Total: {len(df_updated)} baris.")
     if use_mlflow:
@@ -828,7 +793,7 @@ def main():
 
     print("\n[4/4] Selesai.")
     print("  Langkah selanjutnya untuk melatih model:")
-    print("    python 01_train.py --input ml_ready_steam_clean.csv")
+    print("    python 01_train.py --input dataset_steam/ml_ready_dataset.csv")
 
 
 if __name__ == "__main__":

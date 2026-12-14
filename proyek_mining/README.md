@@ -10,7 +10,7 @@ Install dependencies with `pip install -r requirements.txt`, then run:
 python 01_train.py --input dataset_steam/ml_ready_dataset.csv --no-plot
 ```
 
-The training script rebuilds rolling and game-history features from prior records, uses a chronological 80/20 holdout, and writes the exact cutoff, features, metrics, and evaluation limitations to `evaluation_metrics.json`. The rolling window covers 30 prior records per game, and lag 7 means seven prior records. It trains a 300-tree Random Forest regressor for `price_idr` and a HistGradientBoosting classifier for `has_discount`. Baseline metrics are included in the price evaluation. This is a chronological one-record-ahead holdout, not a direct simulation of the full 12-month recommendation horizon; price results are conditional on each test row's recorded regular price, and recommendation counts are current metadata snapshots. Treat the printed metrics as current results; previous report values must be replaced unless reproduced by this run.
+See [Hasil evaluasi v2](hasil_evaluasi_v2.md) and `evaluation_metrics.json`. Training uses the lowest observed price per game and date. The chronological event holdout uses the recorded regular price and prior information, with rolling windows of 30 records and lags of seven records. Random Forest estimates actual price and HistGradientBoosting classifies discounts. Separate calendar models use a fixed snapshot to estimate future price ratios and discounts. The single-origin simulation shows weak monthly discount detection.
 
 The resulting bundles are written to the project root and copied into `GAME_PREDICTION/`. The web app uses the same shared pipeline in `model_pipeline.py` and requires bundles with the current model version.
 
@@ -20,7 +20,7 @@ The resulting bundles are written to the project root and copied into `GAME_PRED
 python 02_predict.py --game "Terraria" --no-plot
 ```
 
-The CLI and web app compare 12 consecutive months starting with the current month in Jakarta. They highlight the earliest month with the lowest predicted price and report the probability of any discount separately.
+The offline CLI uses the dataset end date and carries forward the latest quote. The web app uses a live Steam quote. Both show 11 estimates for upcoming first days of the month. The web app requires a live price and two prior dates for a purchase suggestion.
 
 ## Run the web app
 

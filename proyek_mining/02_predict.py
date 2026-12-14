@@ -13,7 +13,7 @@ from model_pipeline import MODEL_VERSION, build_features, predict_game
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Prediksi harga dan peluang diskon game Steam")
+    parser = argparse.ArgumentParser(description="Simulasi offline harga dan peluang diskon game Steam")
     parser.add_argument("--game", default=None, help="Nama game (pencarian sebagian didukung)")
     parser.add_argument("--dataset", default="ml_ready_steam_clean.csv")
     parser.add_argument("--no-plot", action="store_true")
@@ -30,33 +30,38 @@ def main() -> None:
     data = build_features(pd.read_csv(args.dataset))
 
     if args.game:
-        matches = data[data["game_name"].astype(str).str.contains(args.game, case=False, na=False)]
+        matches = data[data["game_name"].astype(str).str.contains(args.game, case=False, na=False, regex=False)]
         if matches.empty:
             raise ValueError(f"Game '{args.game}' tidak ditemukan di dataset.")
         app_id = int(matches.iloc[0]["app_id"])
     else:
         app_id = int(data["app_id"].value_counts().index[0])
-    result = predict_game(price_model, discount_model, data[data["app_id"] == app_id])
-
-    print(f"\n{result['game_name']} — prediksi 12 bulan")
-    print(f"Harga aktual terakhir: Rp{result['current_price']:,.0f} | "
-          f"Harga normal: Rp{result['regular_price']:,.0f}")
-    print(f"{'Bulan':<16} {'Harga prediksi':>17} {'P(diskon)':>12}")
-    for i, month in enumerate(result["months"]):
-        marker = "  <- harga terendah" if i == result["best_idx"] else ""
-        print(f"{month:<16} Rp{result['pred_prices'][i]:>14,.0f} "
+    game = data[data["app_id"] == app_id].sort_values("date")
+    origin = data.date.max()
+    last = game.iloc[-1]
+    print(f"Simulasi offline per {origin.date()} | {last.game_name}")
+    print(f"Harga terakhir ({last.date.date()}): Rp{last.price_idr:,.0f} | "
+          f"Harga normal: Rp{last.price_normal:,.0f}")
+    if game.loc[game.date < origin, "date"].nunique() < 2:
+        print("Riwayat kurang dari dua tanggal sebelumnya. Estimasi tidak tersedia.")
+        return
+    result = predict_game(price_model, discount_model, game, now=origin)
+    print(f"{'Tanggal':<16} {'Estimasi harga':>17} {'P(diskon)':>12}")
+    for i, target in enumerate(result["target_dates"][1:], 1):
+        marker = "  <- estimasi minimum" if i == result["best_idx"] else ""
+        print(f"{target:<16} Rp{result['pred_prices'][i]:>14,.0f} "
               f"{result['disc_prob'][i]:>11.1%}{marker}")
-    print(f"\nRekomendasi: {result['verdict_label']} — {result['verdict_reason']}")
+    print(f"Simulasi: {result['verdict_label']} - {result['verdict_reason']}")
 
     if not args.no_plot:
         fig, price_ax = plt.subplots(figsize=(12, 5))
         price_ax.plot(result["months"], result["pred_prices"], marker="o", color="#2e8b57")
-        price_ax.set_ylabel("Prediksi harga (IDR)")
+        price_ax.set_ylabel("Harga (IDR), titik pertama dari riwayat")
         price_ax.tick_params(axis="x", rotation=30)
         prob_ax = price_ax.twinx()
-        prob_ax.plot(result["months"], result["disc_prob"], marker=".", color="#e09b2d", alpha=0.8)
+        prob_ax.plot(result["months"][1:], result["disc_prob"][1:], marker=".", color="#e09b2d", alpha=0.8)
         prob_ax.set_ylabel("P(diskon)")
-        price_ax.set_title(f"Prediksi harga dan peluang diskon — {result['game_name']}")
+        price_ax.set_title(f"Simulasi offline harga dan peluang diskon — {result['game_name']}")
         fig.tight_layout()
         fig.savefig("predict_report.png", dpi=140, bbox_inches="tight")
         plt.close(fig)

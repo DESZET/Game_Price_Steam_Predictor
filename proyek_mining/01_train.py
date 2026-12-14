@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import shutil
+from pathlib import Path
 from datetime import datetime
 
 import joblib
@@ -15,7 +16,7 @@ import pandas as pd
 
 from model_pipeline import (
     MODEL_VERSION, PRICE_FEATURES, DISCOUNT_FEATURES, build_features,
-    train_models, predict_game,
+    train_models, predict_game, calendar_training, calendar_backtest, MONTH_FEATURES,
 )
 
 PRICE_COL = "price_idr"
@@ -28,7 +29,8 @@ METRICS_JSON = "evaluation_metrics.json"
 
 def load_and_clean(path: str) -> pd.DataFrame:
     df = pd.read_csv(path)
-    df.rename(columns={"price_usd": "price_idr", "regular_usd": "regular_idr"}, inplace=True)
+    if not {"price_idr", "regular_idr"}.issubset(df):
+        raise ValueError("Gunakan harga IDR dan harga reguler IDR dari sumber.")
     if "shop" in df:
         df = df[df["shop"].astype(str).str.casefold() == "steam"].copy()
     df[PRICE_COL] = pd.to_numeric(df[PRICE_COL], errors="coerce")
@@ -39,7 +41,14 @@ def load_and_clean(path: str) -> pd.DataFrame:
     df["app_id"] = df["app_id"].astype(int)
     if df.empty:
         raise ValueError("Dataset kosong setelah filter Steam dan harga valid.")
-    return df
+    metadata = Path(path).with_name("game_metadata.csv")
+    if metadata.exists():
+        meta = pd.read_csv(metadata, usecols=["app_id", "release_date"]).drop_duplicates("app_id")
+        dates = df.app_id.map(meta.set_index("app_id").release_date)
+        df["release_date"] = df["release_date"].fillna(dates) if "release_date" in df else dates
+    df = df.loc[pd.to_numeric(df.regular_idr, errors="coerce").gt(0)].copy()
+    # Without intraday timestamps use one deterministic observation per game-day.
+    return df.sort_values("price_idr", kind="stable").drop_duplicates(["app_id", "date"])
 
 
 def save_report_plot(price_bundle, discount_bundle, metrics: dict) -> None:
@@ -80,8 +89,12 @@ def main() -> None:
 
     raw = load_and_clean(args.input)
     data = build_features(raw)
-    data.to_csv(CLEAN_CSV, index=False)
     price_bundle, discount_bundle, split = train_models(data, train_ratio=0.8)
+    backtest = calendar_backtest(data)
+    imp, rf, gb, max_horizon = calendar_training(data, data.date.max())
+    price_bundle.update(calendar=(imp, rf), max_horizon=max_horizon)
+    discount_bundle.update(calendar=gb)
+    data.to_csv(CLEAN_CSV, index=False)
 
     game_count = int(data["app_id"].nunique())
     dataset_info = {
@@ -96,6 +109,9 @@ def main() -> None:
         "rows_with_discount": int(data["has_discount"].sum()),
         "rows_without_discount": int((data["has_discount"] == 0).sum()),
         "columns": int(len(data.columns)),
+        "games_with_age": int(data.loc[data.game_age_years.notna(), "app_id"].nunique()),
+        "daily_rule": "Minimum recorded IDR price per app and date",
+        "mean_discount_when_active": float(data.loc[data.has_discount.eq(1), "discount_pct"].mean()),
     }
     importance = sorted(
         [{"feature": name, "importance_pct": float(value * 100)}
@@ -106,6 +122,9 @@ def main() -> None:
         "model_version": MODEL_VERSION,
         "dataset": dataset_info,
         "split": split,
+        "calendar_backtest": backtest,
+        "calendar_features": MONTH_FEATURES,
+        "calendar_training_end": dataset_info["date_end"],
         "price_model": price_bundle["metrics"],
         "discount_model": discount_bundle["metrics"],
         "feature_importance_price": importance,
@@ -125,7 +144,7 @@ def main() -> None:
     joblib.dump(price_bundle, MODEL_PRICE)
     joblib.dump(discount_bundle, MODEL_DISC)
     with open(METRICS_JSON, "w", encoding="utf-8") as fp:
-        json.dump(metrics, fp, ensure_ascii=False, indent=2, allow_nan=True)
+        json.dump(metrics, fp, ensure_ascii=False, indent=2, allow_nan=False)
 
     deploy_dir = "GAME_PREDICTION"
     if os.path.isdir(deploy_dir):
@@ -134,6 +153,8 @@ def main() -> None:
 
     print(f"Dataset: {dataset_info}")
     print(f"Time split: {split}")
+    print(f"Simulasi kalender ({backtest['games']} game): MAE Rp{backtest['forecast_price']['mae']:,.0f}, "
+          f"AUC {backtest['forecast_discount']['auc']}, hemat rata-rata Rp{backtest['mean_saved']:,.0f}")
     print(f"Price RF metrics: {price_bundle['metrics']}")
     print(f"Discount HGB metrics: {discount_bundle['metrics']}")
     print(f"Metrik lengkap: {METRICS_JSON}")

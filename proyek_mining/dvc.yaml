@@ -5,6 +5,7 @@ stages:
       - 01_train.py
       - model_pipeline.py
       - dataset_steam/ml_ready_dataset.csv
+      - dataset_steam/game_metadata.csv
     outs:
       - model_price_steam.joblib
       - model_discount_steam.joblib
@@ -17,6 +18,7 @@ stages:
     cmd: python 02_predict.py
     deps:
       - 02_predict.py
+      - model_pipeline.py
       - model_price_steam.joblib
       - model_discount_steam.joblib
       - ml_ready_steam_clean.csv

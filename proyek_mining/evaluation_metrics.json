@@ -1,22 +1,25 @@
 {
-  "model_version": "steam-price-discount-v1",
+  "model_version": "steam-price-discount-v2",
   "dataset": {
-    "rows": 12671,
+    "rows": 12595,
     "games": 713,
     "date_start": "2024-12-11",
     "date_end": "2026-05-12",
-    "price_mean_idr": 254436.60460894956,
-    "price_median_idr": 186299.0,
+    "price_mean_idr": 254005.13132195314,
+    "price_median_idr": 184499.0,
     "price_min_idr": 6999.0,
     "price_max_idr": 1149000.0,
-    "discount_rate": 0.4829137400363034,
-    "rows_with_discount": 6119,
-    "rows_without_discount": 6552,
-    "columns": 25
+    "discount_rate": 0.4853513298928146,
+    "rows_with_discount": 6113,
+    "rows_without_discount": 6482,
+    "columns": 26,
+    "games_with_age": 669,
+    "daily_rule": "Minimum recorded IDR price per app and date",
+    "mean_discount_when_active": 50.10207753966956
   },
   "split": {
-    "train_rows": 10117,
-    "test_rows": 2554,
+    "train_rows": 10049,
+    "test_rows": 2546,
     "cutoff_date": "2026-02-19",
     "train_start": "2024-12-11",
     "train_end": "2026-02-18",
@@ -25,88 +28,549 @@
     "limitations": [
       "This holdout is not a simulation of the complete 12-month recommendation horizon.",
       "Price evaluation is conditional on the regular price recorded for each test row.",
-      "Recommendation counts are a current metadata snapshot, not historical snapshots."
+      "Undated recommendation counts excluded. Missing ages imputed from training only."
     ]
   },
+  "calendar_backtest": {
+    "origin": "2025-05-01",
+    "last_target": "2026-04-01",
+    "games": 448,
+    "excluded_short_history": 41,
+    "max_training_horizon": 3,
+    "protocol": "Frozen first-day quote plus 11 month starts. Carry last recorded price forward. No updates during forecast.",
+    "forecast_price": {
+      "mae": 88031.59572016905,
+      "rmse": 138272.77325455938,
+      "r2": 0.5594021193182831
+    },
+    "unchanged_price": {
+      "mae": 92622.98315746753,
+      "rmse": 168149.70760763963,
+      "r2": 0.3484296848136146
+    },
+    "forecast_discount": {
+      "rows": 4928,
+      "auc": 0.5275656132105905,
+      "accuracy": 0.5872564935064936,
+      "precision": 0.5149253731343284,
+      "recall": 0.033856722276741906,
+      "f1": 0.06353591160220995,
+      "confusion_matrix": [
+        [
+          2825,
+          65
+        ],
+        [
+          1969,
+          69
+        ]
+      ]
+    },
+    "unchanged_discount": {
+      "rows": 4928,
+      "auc": 0.4995611071306084,
+      "accuracy": 0.5424107142857143,
+      "precision": 0.412711182622687,
+      "recall": 0.2517173699705594,
+      "f1": 0.31270953977445903,
+      "confusion_matrix": [
+        [
+          2160,
+          730
+        ],
+        [
+          1525,
+          513
+        ]
+      ]
+    },
+    "best_month_hit_rate": 0.49107142857142855,
+    "buy_now_mean": 276649.58258928574,
+    "policy_mean": 185718.2075892857,
+    "always_wait_one_month_mean": 301659.5,
+    "median_saved": 0.0,
+    "horizons": [
+      {
+        "months_ahead": 1,
+        "mae": 54674.68648846973,
+        "discount": {
+          "rows": 448,
+          "auc": 0.5821313719871366,
+          "accuracy": 0.7924107142857143,
+          "precision": 0.2,
+          "recall": 0.022988505747126436,
+          "f1": 0.041237113402061855,
+          "confusion_matrix": [
+            [
+              353,
+              8
+            ],
+            [
+              85,
+              2
+            ]
+          ]
+        }
+      },
+      {
+        "months_ahead": 2,
+        "mae": 145909.91033221444,
+        "discount": {
+          "rows": 448,
+          "auc": 0.6468052347959969,
+          "accuracy": 0.044642857142857144,
+          "precision": 1.0,
+          "recall": 0.011547344110854504,
+          "f1": 0.0228310502283105,
+          "confusion_matrix": [
+            [
+              15,
+              0
+            ],
+            [
+              428,
+              5
+            ]
+          ]
+        }
+      },
+      {
+        "months_ahead": 3,
+        "mae": 66999.36015239208,
+        "discount": {
+          "rows": 448,
+          "auc": 0.5387764932562621,
+          "accuracy": 0.7745535714285714,
+          "precision": 0.6,
+          "recall": 0.029411764705882353,
+          "f1": 0.056074766355140186,
+          "confusion_matrix": [
+            [
+              344,
+              2
+            ],
+            [
+              99,
+              3
+            ]
+          ]
+        }
+      },
+      {
+        "months_ahead": 4,
+        "mae": 58925.12264762489,
+        "discount": {
+          "rows": 448,
+          "auc": 0.5950047257324885,
+          "accuracy": 0.8258928571428571,
+          "precision": 0.4,
+          "recall": 0.025974025974025976,
+          "f1": 0.04878048780487805,
+          "confusion_matrix": [
+            [
+              368,
+              3
+            ],
+            [
+              75,
+              2
+            ]
+          ]
+        }
+      },
+      {
+        "months_ahead": 5,
+        "mae": 146484.00740332087,
+        "discount": {
+          "rows": 448,
+          "auc": 0.6147990543735224,
+          "accuracy": 0.0625,
+          "precision": 0.8,
+          "recall": 0.009456264775413711,
+          "f1": 0.018691588785046728,
+          "confusion_matrix": [
+            [
+              24,
+              1
+            ],
+            [
+              419,
+              4
+            ]
+          ]
+        }
+      },
+      {
+        "months_ahead": 6,
+        "mae": 63209.99639023399,
+        "discount": {
+          "rows": 448,
+          "auc": 0.5744719994112886,
+          "accuracy": 0.7142857142857143,
+          "precision": 0.4,
+          "recall": 0.015748031496062992,
+          "f1": 0.030303030303030304,
+          "confusion_matrix": [
+            [
+              318,
+              3
+            ],
+            [
+              125,
+              2
+            ]
+          ]
+        }
+      },
+      {
+        "months_ahead": 7,
+        "mae": 98221.12267326229,
+        "discount": {
+          "rows": 448,
+          "auc": 0.470301303634637,
+          "accuracy": 0.6361607142857143,
+          "precision": 0.4,
+          "recall": 0.012345679012345678,
+          "f1": 0.023952095808383235,
+          "confusion_matrix": [
+            [
+              283,
+              3
+            ],
+            [
+              160,
+              2
+            ]
+          ]
+        }
+      },
+      {
+        "months_ahead": 8,
+        "mae": 130885.13250095113,
+        "discount": {
+          "rows": 448,
+          "auc": 0.5941588785046729,
+          "accuracy": 0.12723214285714285,
+          "precision": 0.9743589743589743,
+          "recall": 0.08878504672897196,
+          "f1": 0.16274089935760172,
+          "confusion_matrix": [
+            [
+              19,
+              1
+            ],
+            [
+              390,
+              38
+            ]
+          ]
+        }
+      },
+      {
+        "months_ahead": 9,
+        "mae": 80667.497313211,
+        "discount": {
+          "rows": 448,
+          "auc": 0.5008409863087429,
+          "accuracy": 0.7589285714285714,
+          "precision": 0.15384615384615385,
+          "recall": 0.07407407407407407,
+          "f1": 0.1,
+          "confusion_matrix": [
+            [
+              334,
+              33
+            ],
+            [
+              75,
+              6
+            ]
+          ]
+        }
+      },
+      {
+        "months_ahead": 10,
+        "mae": 68515.13479521922,
+        "discount": {
+          "rows": 448,
+          "auc": 0.6153444466760394,
+          "accuracy": 0.84375,
+          "precision": 0.2727272727272727,
+          "recall": 0.046153846153846156,
+          "f1": 0.07894736842105263,
+          "confusion_matrix": [
+            [
+              375,
+              8
+            ],
+            [
+              62,
+              3
+            ]
+          ]
+        }
+      },
+      {
+        "months_ahead": 11,
+        "mae": 53855.58222495987,
+        "discount": {
+          "rows": 448,
+          "auc": 0.5732744208263673,
+          "accuracy": 0.8794642857142857,
+          "precision": 0.4,
+          "recall": 0.03773584905660377,
+          "f1": 0.06896551724137931,
+          "confusion_matrix": [
+            [
+              392,
+              3
+            ],
+            [
+              51,
+              2
+            ]
+          ]
+        }
+      }
+    ],
+    "oracle_mean": 135170.46651785713,
+    "mean_saved": 90931.375,
+    "waited": 303,
+    "cheaper": 222,
+    "same": 218,
+    "more_expensive": 8
+  },
+  "calendar_features": [
+    "price_normal",
+    "discount_pct",
+    "history_count",
+    "mean_cut",
+    "max_cut",
+    "discount_share",
+    "age_at_origin",
+    "days_since_change",
+    "target_month",
+    "horizon",
+    "days_ahead"
+  ],
+  "calendar_training_end": "2026-05-12",
   "price_model": {
-    "mae": 21830.081160383583,
-    "rmse": 49647.86455576069,
-    "r2": 0.9457958472978429,
+    "mae": 10978.867291729079,
+    "rmse": 29084.760502796496,
+    "r2": 0.9814334459590354,
     "baseline_linear_regression": {
-      "mae": 78936.3256278255,
-      "rmse": 107458.54629526898,
-      "r2": 0.7460703959770103
+      "mae": 55921.07415231627,
+      "rmse": 77692.15415935568,
+      "r2": 0.8675186794163444
     },
     "baseline_decision_tree": {
-      "mae": 29739.754181830347,
-      "rmse": 67808.23851537233,
-      "r2": 0.8988894812552563
+      "mae": 17792.92492877763,
+      "rmse": 48738.59702049457,
+      "r2": 0.947862960244332
+    },
+    "first_record": {
+      "mae": 14541.643446297747,
+      "rmse": 20498.194417260936,
+      "r2": 0.9824147707006243
+    },
+    "with_history": {
+      "mae": 10837.752842160617,
+      "rmse": 29373.224111632357,
+      "r2": 0.9812976608044558
+    },
+    "macro_game_mae": 11144.186216919154,
+    "mae_by_discount": {
+      "0": 4952.619339157993,
+      "1": 17446.778367859933
     }
   },
   "discount_model": {
-    "auc": 0.9872040522548282,
-    "baseline_decision_tree_auc": 0.9587085648591683
+    "rows": 2546,
+    "auc": 0.9920679837677262,
+    "accuracy": 0.9756480754124116,
+    "precision": 0.9671474358974359,
+    "recall": 0.9828990228013029,
+    "f1": 0.9749596122778675,
+    "confusion_matrix": [
+      [
+        1277,
+        41
+      ],
+      [
+        21,
+        1207
+      ]
+    ],
+    "baseline_decision_tree_auc": 0.9868557630997513,
+    "decision_tree": {
+      "rows": 2546,
+      "auc": 0.9868557630997513,
+      "accuracy": 0.9736842105263158,
+      "precision": 0.9655172413793104,
+      "recall": 0.9804560260586319,
+      "f1": 0.972929292929293,
+      "confusion_matrix": [
+        [
+          1275,
+          43
+        ],
+        [
+          24,
+          1204
+        ]
+      ]
+    },
+    "reversal": {
+      "rows": 2546,
+      "auc": 0.982871528275494,
+      "accuracy": 0.9540455616653575,
+      "precision": 0.9743808710503843,
+      "recall": 0.9291530944625407,
+      "f1": 0.9512296790329304,
+      "confusion_matrix": [
+        [
+          1288,
+          30
+        ],
+        [
+          87,
+          1141
+        ]
+      ]
+    },
+    "first_record": {
+      "rows": 97,
+      "auc": 0.6672932330827067,
+      "accuracy": 0.845360824742268,
+      "precision": 0.8426966292134831,
+      "recall": 0.9868421052631579,
+      "f1": 0.9090909090909091,
+      "confusion_matrix": [
+        [
+          7,
+          14
+        ],
+        [
+          1,
+          75
+        ]
+      ],
+      "reversal": {
+        "rows": 97,
+        "auc": 0.5,
+        "accuracy": 0.21649484536082475,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "confusion_matrix": [
+          [
+            21,
+            0
+          ],
+          [
+            76,
+            0
+          ]
+        ]
+      }
+    },
+    "with_history": {
+      "rows": 2449,
+      "auc": 0.9935401139381478,
+      "accuracy": 0.9808084932625561,
+      "precision": 0.9767040552200172,
+      "recall": 0.9826388888888888,
+      "f1": 0.9796624837732584,
+      "confusion_matrix": [
+        [
+          1270,
+          27
+        ],
+        [
+          20,
+          1132
+        ]
+      ],
+      "reversal": {
+        "rows": 2449,
+        "auc": 0.9836605440974899,
+        "accuracy": 0.9832584728460596,
+        "precision": 0.9743808710503843,
+        "recall": 0.9904513888888888,
+        "f1": 0.9823504089539389,
+        "confusion_matrix": [
+          [
+            1267,
+            30
+          ],
+          [
+            11,
+            1141
+          ]
+        ]
+      }
+    }
   },
   "feature_importance_price": [
     {
       "feature": "price_normal",
-      "importance_pct": 67.23674172472671
+      "importance_pct": 64.85929382571457
     },
     {
-      "feature": "days_since_last_discount",
-      "importance_pct": 7.865423803615598
+      "feature": "previous_discount_pct",
+      "importance_pct": 19.179889948943828
     },
     {
       "feature": "hist_max_discount",
-      "importance_pct": 7.101925207313971
-    },
-    {
-      "feature": "discount_frequency",
-      "importance_pct": 6.6676962076199695
-    },
-    {
-      "feature": "hist_median_discount",
-      "importance_pct": 6.004602878629733
-    },
-    {
-      "feature": "rolling_mean_30",
-      "importance_pct": 1.085971871759109
+      "importance_pct": 8.78067485199828
     },
     {
       "feature": "rolling_min_30",
-      "importance_pct": 0.9656039300538065
-    },
-    {
-      "feature": "rolling_max_30",
-      "importance_pct": 0.9276935460578886
-    },
-    {
-      "feature": "year",
-      "importance_pct": 0.7551170962438778
-    },
-    {
-      "feature": "month",
-      "importance_pct": 0.5852564103965956
-    },
-    {
-      "feature": "lag_price_7",
-      "importance_pct": 0.2935103550204768
-    },
-    {
-      "feature": "price_tier",
-      "importance_pct": 0.2617652296716214
-    },
-    {
-      "feature": "dayofweek",
-      "importance_pct": 0.24869173889066148
+      "importance_pct": 2.4094244049785476
     },
     {
       "feature": "game_age_years",
-      "importance_pct": 0.0
+      "importance_pct": 1.9413306805067323
     },
     {
-      "feature": "log_recommendations",
-      "importance_pct": 0.0
+      "feature": "rolling_mean_30",
+      "importance_pct": 1.008008637772273
+    },
+    {
+      "feature": "rolling_max_30",
+      "importance_pct": 0.9641670499964573
+    },
+    {
+      "feature": "days_since_last_discount",
+      "importance_pct": 0.24699468434358998
+    },
+    {
+      "feature": "year",
+      "importance_pct": 0.1720134070328149
+    },
+    {
+      "feature": "month",
+      "importance_pct": 0.10752639109695224
+    },
+    {
+      "feature": "discount_frequency",
+      "importance_pct": 0.10656405236881672
+    },
+    {
+      "feature": "lag_price_7",
+      "importance_pct": 0.059965069453837255
+    },
+    {
+      "feature": "price_tier",
+      "importance_pct": 0.05704856486095951
+    },
+    {
+      "feature": "hist_median_discount",
+      "importance_pct": 0.053800907271316124
+    },
+    {
+      "feature": "dayofweek",
+      "importance_pct": 0.05329752366101619
     }
   ],
   "features": {
@@ -125,7 +589,7 @@
       "discount_frequency",
       "days_since_last_discount",
       "game_age_years",
-      "log_recommendations"
+      "previous_discount_pct"
     ],
     "discount": [
       "month",
@@ -140,7 +604,7 @@
       "discount_frequency",
       "days_since_last_discount",
       "game_age_years",
-      "log_recommendations"
+      "previous_discount_pct"
     ]
   },
   "feature_definitions": {

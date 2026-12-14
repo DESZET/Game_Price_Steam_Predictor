@@ -125,7 +125,7 @@ def make_price_chart(months, pred_prices, disc_prob, pred_disc_pcts, best_idx, c
     fig, ax = plt.subplots(figsize=(12, 4.5))
     fig.patch.set_facecolor(DARK)
     ax.set_facecolor(PANEL)
-    ax.set_title("Prediksi Harga & Kemungkinan Diskon 12 Bulan ke Depan", color=WHITE, fontsize=11, pad=10, fontweight="bold")
+    ax.set_title("Harga terakhir dan proyeksi 11 awal bulan berikutnya", color=WHITE, fontsize=11, pad=10, fontweight="bold")
     ax.tick_params(colors=MUTED, labelsize=9)
     for sp in ax.spines.values():
         sp.set_edgecolor("#30363d")
@@ -158,8 +158,8 @@ def make_price_chart(months, pred_prices, disc_prob, pred_disc_pcts, best_idx, c
 
     # P(Diskon) curve
     ax2 = ax.twinx()
-    ax2.plot(months, disc_prob * 100, color=AMBER, lw=2.2, marker="o", ms=5, zorder=5)
-    ax2.fill_between(range(12), disc_prob * 100, alpha=0.10, color=AMBER)
+    ax2.plot(range(1, 12), disc_prob[1:] * 100, color=AMBER, lw=2.2, marker="o", ms=5, zorder=5)
+    ax2.fill_between(range(1, 12), disc_prob[1:] * 100, alpha=0.10, color=AMBER)
     ax2.set_ylabel("P(Diskon) %", color=AMBER, fontsize=9)
     ax2.tick_params(colors=AMBER, labelsize=8)
     ax2.yaxis.set_major_formatter(plt.FuncFormatter(lambda x, _: f"{x:.0f}%"))
@@ -295,7 +295,7 @@ def fetch_itad_history(app_id: int, game_name: str) -> list[dict]:
             deal = record.get("deal", {})
             price = deal.get("price", {})
             regular = deal.get("regular", {})
-            if price.get("amount") is None or str(price.get("currency", "IDR")).upper() != "IDR":
+            if price.get("amount") is None or str(price.get("currency", "")).upper() != "IDR":
                 continue
             rows.append({
                 "app_id": int(app_id), "game_name": game_name,
@@ -306,7 +306,7 @@ def fetch_itad_history(app_id: int, game_name: str) -> list[dict]:
             })
         return rows
     except Exception as exc:
-        print(f"[WARN] ITAD history unavailable for {app_id}: {exc}")
+        print(f"[WARN] ITAD history unavailable for {app_id}: {type(exc).__name__}")
         return []
 
 
@@ -315,9 +315,11 @@ def get_game_context(query: str) -> tuple[pd.DataFrame, dict]:
     if _df is None:
         raise HTTPException(503, "Dataset belum dimuat.")
     game_name = query.strip()
+    if not game_name:
+        raise HTTPException(422, "Masukkan nama game.")
     local_rows = _df[_df["game_name"].astype(str).str.casefold() == game_name.casefold()]
     if local_rows.empty:
-        partial = _df[_df["game_name"].astype(str).str.contains(game_name, case=False, na=False)]
+        partial = _df[_df["game_name"].astype(str).str.contains(game_name, case=False, na=False, regex=False)]
         if not partial.empty and len(partial["app_id"].unique()) == 1:
             local_rows = partial
 
@@ -328,7 +330,7 @@ def get_game_context(query: str) -> tuple[pd.DataFrame, dict]:
     else:
         match = steam_search(game_name)
         app_id, resolved_name = match["app_id"], match["game_name"]
-        history_rows = []
+        history_rows = _df[_df.app_id == app_id].to_dict(orient="records")
 
     # The browser requests a combined response, so serialize concurrent app-level
     # cache updates and avoid overlapping calls to Steam/ITAD.
@@ -343,17 +345,26 @@ def get_game_context(query: str) -> tuple[pd.DataFrame, dict]:
         if not history_rows:
             history_rows = fetch_itad_history(app_id, resolved_name)
 
-    history_count = len(history_rows)
-    rows = list(history_rows)
+    today = datetime.now(WIB).date().isoformat()
+    if live_price:
+        today = datetime.fromisoformat(live_price["fetched_at"]).astimezone(WIB).date().isoformat()
+    daily = {}
+    for row in history_rows:
+        day = str(row["date"])[:10]
+        if day > today or (live_price and day == today) or not 0 < row["price_idr"] <= 5_000_000:
+            continue
+        if day not in daily or row["price_idr"] < daily[day]["price_idr"]:
+            daily[day] = row
+    rows = list(daily.values())
+    history_count = len(rows)
     if live_price:
         rows.append({
             "app_id": app_id, "game_name": resolved_name,
-            "date": datetime.fromisoformat(live_price["fetched_at"]).astimezone(WIB).date().isoformat(),
+            "date": today,
             "price_idr": live_price["price_idr"],
             "regular_idr": live_price["regular_idr"],
             "discount_pct": live_price["discount_pct"], "shop": "Steam",
-            "release_date": live_price.get("release_date"),
-            "recommendations": live_price.get("recommendations"),
+            "release_date": live_price.get("release_date") or daily.get(max(daily, default=""), {}).get("release_date"),
         })
     if not rows:
         raise HTTPException(502, "Harga live Steam gagal diambil dan tidak ada riwayat lokal.")
@@ -384,10 +395,12 @@ def make_prediction(query: str) -> tuple[dict, pd.DataFrame]:
     result = predict_game(_bundle_price, _bundle_disc, game_frame)
     result.pop("game_df", None)
     result.update(freshness)
-    if not freshness["history_available"]:
-        result["live_price_warning"] = (
-            "Riwayat harga game tidak tersedia; proyeksi memakai nilai cadangan model."
-        )
+    if not freshness["live_price_available"] or not freshness["history_available"]:
+        result.update(verdict="DATA_TERBATAS", verdict_label="Rekomendasi belum tersedia",
+                      verdict_reason="Perlu harga Steam terkini dan minimal dua tanggal riwayat.",
+                      savings_pct=None, months_to_wait=None, best_idx=None, best_price=None,
+                      best_disc=None, pred_prices=[], pred_disc_pcts=[], disc_prob=[],
+                      months=[], score=[], target_dates=[])
     return result, game_frame
 
 
@@ -436,48 +449,30 @@ def api_validation(game: str = Query(...)):
     return JSONResponse(get_model_accuracy(0))
 
 
+def render_charts(result, frame):
+    price_chart = None
+    if result["months"]:
+        price_chart = make_price_chart(
+            result["months"], result["pred_prices"], result["disc_prob"],
+            result["pred_disc_pcts"], result["best_idx"], result["current_price"]
+        )
+    return {"price_chart": price_chart, "history_chart": make_history_chart(frame)}
+
+
 @app.get("/api/charts")
 def api_charts(game: str = Query(...)):
-    if _df is None or _bundle_price is None or _bundle_disc is None:
-        raise HTTPException(503, "Model belum dimuat")
-    try:
-        res, game_df = make_prediction(game)
-        price_chart   = make_price_chart(
-            res["months"], res["pred_prices"], res["disc_prob"],
-            res["pred_disc_pcts"], res["best_idx"], res["current_price"]
-        )
-        history_chart = make_history_chart(game_df)
-        return JSONResponse({"price_chart": price_chart, "history_chart": history_chart})
-    except HTTPException:
-        raise
-    except Exception as e:
-        traceback.print_exc()
-        return JSONResponse(status_code=500, content={"detail": str(e)})
+    result, frame = make_prediction(game)
+    return JSONResponse(render_charts(result, frame))
 
 
 @app.get("/api/results")
 def api_results(game: str = Query(...)):
-    """Return prediction and charts from one live-price lookup."""
-    if _df is None or _bundle_price is None or _bundle_disc is None:
-        raise HTTPException(503, "Model belum dimuat")
-    try:
-        result, game_df = make_prediction(game)
-        return JSONResponse({
-            "prediction": result,
-            "charts": {
-                "price_chart": make_price_chart(
-                    result["months"], result["pred_prices"], result["disc_prob"],
-                    result["pred_disc_pcts"], result["best_idx"], result["current_price"]
-                ),
-                "history_chart": make_history_chart(game_df),
-            },
-            "validation": get_model_accuracy(0),
-        })
-    except HTTPException:
-        raise
-    except Exception as e:
-        traceback.print_exc()
-        return JSONResponse(status_code=500, content={"detail": str(e)})
+    result, frame = make_prediction(game)
+    return JSONResponse({
+        "prediction": result,
+        "charts": render_charts(result, frame),
+        "validation": get_model_accuracy(0),
+    }, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/health")
@@ -973,10 +968,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <div class="logo-icon">🎮</div>
     <div class="logo-title">
       <h1>Steam Price Predictor</h1>
-      <span>Two-Stage Machine Learning AI Engine</span>
+      <span>Harga Steam Indonesia dan estimasi bulanan</span>
     </div>
   </div>
-  <div class="header-badge">Steam Seasonal Sales 2026 Ready</div>
+  <div class="header-badge">Indonesia · IDR</div>
 </header>
 
 <main>
@@ -1007,7 +1002,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <div id="emptyState">
     <div class="icon">✨</div>
     <h2>Temukan Momen Terbaik Membeli Game Steam</h2>
-    <p>Model Two-Stage memadukan pola diskon historis game & kalender diskon musiman Steam.</p>
+    <p>Bandingkan harga Steam saat ini dengan estimasi harga pada tanggal 1 di 11 bulan berikutnya.</p>
   </div>
 
   <div id="results">
@@ -1048,7 +1043,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <div class="section-title">📊 Analisis Grafik Prediksi & Histori</div>
     <div class="charts-grid">
       <div class="chart-card">
-        <h3>Prediksi Harga dan Peluang Diskon Selama 12 Bulan</h3>
+        <h3>Harga saat ini dan proyeksi 11 awal bulan berikutnya</h3>
+        <p>Estimasi diskon masih eksperimental. Harga di tengah bulan bisa berbeda.</p>
         <div class="chart-img-wrap" id="priceChartWrap"></div>
       </div>
       <div class="chart-card">
@@ -1058,13 +1054,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
     </div>
 
     <!-- Tabel Prediksi -->
-    <div class="section-title">📅 Proyeksi Bulan ke Depan</div>
-    <div class="table-card">
+    <div id="forecastHeading" class="section-title">📅 Harga terakhir dan estimasi setiap tanggal 1</div>
+    <div id="forecastTable" class="table-card">
       <table>
         <thead>
           <tr>
             <th>Bulan</th>
-            <th>Prediksi Harga Steam</th>
+            <th>Harga Steam</th>
             <th>Estimasi Diskon</th>
             <th>Peluang Diskon</th>
             <th>Rekomendasi</th>
@@ -1169,6 +1165,7 @@ async function runPredict() {
   const game = selectedGame || searchInput.value.trim();
   if (!game) return;
   closeSug();
+  document.getElementById('results').classList.remove('show');
   document.getElementById('loadingOverlay').classList.add('show');
   document.getElementById('errorMsg').style.display = 'none';
 
@@ -1216,13 +1213,18 @@ function renderResults(pred, charts, val) {
     document.getElementById('iCurrentDate').textContent =
       `Data historis per ${current_date} · harga live Steam tidak tersedia`;
   }
-  document.getElementById('iBest').textContent = `Rp${fmt(pred_prices[best_idx])}`;
-  document.getElementById('iBestMonth').textContent = months_to_wait === 0 ? `${months[best_idx]} (Bulan Ini)` : `${months[best_idx]} · ~${months_to_wait} bulan lagi`;
-  document.getElementById('iSave').textContent = savings_pct > 1 ? `${savings_pct.toFixed(0)}% Lebih Murah` : 'Stabil / Mirip';
-  document.getElementById('iSaveSub').textContent = savings_pct > 1 ? `Potensi hemat Rp${fmt(current_price - pred_prices[best_idx])}` : 'Tidak ada selisih diskon besar';
+  const available = months.length > 0;
+  document.querySelectorAll('.icard.green, .icard.amber, .charts-grid .chart-card:first-child, #forecastTable, #forecastHeading')
+    .forEach(el => el.style.display = available ? '' : 'none');
+  if (available) {
+    document.getElementById('iBest').textContent = `Rp${fmt(pred_prices[best_idx])}`;
+    document.getElementById('iBestMonth').textContent = months_to_wait === 0 ? `${months[best_idx]} (Bulan Ini)` : `${months[best_idx]} · ~${months_to_wait} bulan lagi`;
+    document.getElementById('iSave').textContent = savings_pct > 1 ? `${savings_pct.toFixed(0)}% Lebih Murah` : 'Stabil / Mirip';
+    document.getElementById('iSaveSub').textContent = savings_pct > 1 ? `Potensi hemat Rp${fmt(current_price - pred_prices[best_idx])}` : 'Tidak ada selisih diskon besar';
 
-  // Charts
-  document.getElementById('priceChartWrap').innerHTML = `<img src="data:image/png;base64,${charts.price_chart}" alt="Grafik Prediksi Harga">`;
+    // Charts
+    document.getElementById('priceChartWrap').innerHTML = `<img src="data:image/png;base64,${charts.price_chart}" alt="Grafik Prediksi Harga">`;
+  }
   document.getElementById('histChartWrap').innerHTML  = `<img src="data:image/png;base64,${charts.history_chart}" alt="Grafik Riwayat Harga">`;
 
   // Table
@@ -1243,7 +1245,7 @@ function renderResults(pred, charts, val) {
       <td><b>${mo}</b></td>
       <td style="font-family:'JetBrains Mono',monospace; font-weight:700; color:${isBest ? 'var(--green)' : 'var(--text-primary)'}">Rp${fmt(pred_prices[i])}</td>
       <td>${discBadge}</td>
-      <td><span style="color:${dp >= 0.5 ? 'var(--amber)' : 'var(--text-muted)'}; font-weight:600;">${(dp * 100).toFixed(0)}%</span></td>
+      <td><span style="color:${dp >= 0.5 ? 'var(--amber)' : 'var(--text-muted)'}; font-weight:600;">${i === 0 ? 'Teramati' : (dp * 100).toFixed(0) + '%'}</span></td>
       <td>${status}</td>
     </tr>`;
   }).filter(Boolean).join('');
